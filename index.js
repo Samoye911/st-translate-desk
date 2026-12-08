@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.19.0';
+const VERSION = '0.19.1';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -377,6 +377,35 @@ async function translateWithGoogle(text, lang, settings) {
  * 走 ST 自己的 /api/translate/google——请求由**服务器**发出。
  * 浏览器在墙内连不上 Google 时，只要服务器在境外/香港就能用。
  */
+function extractTranslatedText(data) {
+    if (!data) {
+        return '';
+    }
+    if (typeof data === 'string') {
+        return data.trim();
+    }
+    for (const key of ['translatedText', 'translation', 'text', 'result', 'output']) {
+        const value = data[key];
+        if (typeof value === 'string' && value.trim()) {
+            return value.trim();
+        }
+    }
+    if (Array.isArray(data.translations) && typeof data.translations[0]?.text === 'string') {
+        return data.translations[0].text.trim();
+    }
+    // 有的版本直接透传 Google 原始数组：[[["译文","原文"], ...]]
+    if (Array.isArray(data?.[0])) {
+        const joined = data[0]
+            .map(part => (Array.isArray(part) ? part[0] : ''))
+            .filter(Boolean)
+            .join('');
+        if (joined.trim()) {
+            return joined.trim();
+        }
+    }
+    return '';
+}
+
 async function translateWithSTServer(text, lang) {
     const ctx = getContext();
     const headers = { 'Content-Type': 'application/json', ...(ctx?.getRequestHeaders?.() ?? {}) };
@@ -394,11 +423,12 @@ async function translateWithSTServer(text, lang) {
             throw new Error(`ST 服务器翻译失败（${response.status}）`);
         }
         const data = await response.json().catch(() => ({}));
-        const translated = data?.translatedText ?? data?.translation ?? '';
-        if (!String(translated).trim()) {
+        const translated = extractTranslatedText(data);
+        if (!translated) {
+            console.warn(TAG, '服务器翻译返回无法解析：', JSON.stringify(data).slice(0, 300));
             throw new Error('ST 服务器返回空译文');
         }
-        results.push(String(translated).trim());
+        results.push(translated);
     }
     return results.join('\n');
 }
