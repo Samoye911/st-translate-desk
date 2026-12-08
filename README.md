@@ -3,7 +3,7 @@
 给 SillyTavern 用的翻译工作台：**写中文 → 看译文 → 一键插进聊天输入框**。
 纯前端扩展，支持 4 种翻译引擎、17 种目标语言（含粤语）、日语 / 韩语敬语等级，深浅主题自动跟随。
 
-![面板](docs/preview.png)
+![面板](preview.png)
 
 ## 安装
 
@@ -28,6 +28,6 @@ https://github.com/Samoye911/st-translate-desk
 
 ## 更多
 
-引擎怎么选、敬语 / 粤语用法、斜杠命令、常见问题、开发与发布流程：**[docs/USAGE.md](docs/USAGE.md)**
+引擎怎么选、敬语 / 粤语用法、斜杠命令、常见问题、开发与发布流程：**[USAGE.md](USAGE.md)**
 
 许可：[MIT](LICENSE) · 当前版本 v0.12.0
