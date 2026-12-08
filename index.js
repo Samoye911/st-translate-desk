@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.19.3';
+const VERSION = '0.19.4';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -718,16 +718,21 @@ function positionPanel() {
     const margin = BALL_MARGIN;
     const gap = 12;
 
-    // 手机上不再“贴着悬浮球”：直接铺在可见区顶部。
-    // 球被拖到下半屏时，锚定法容易把面板算到屏幕外，这样彻底绕开。
+    // 手机上不跟悬浮球定位：贴在**聊天输入条上方**。
+    // 这样球拖到哪都不影响；键盘弹起把输入条顶上来时，面板会自动变矮，不会挡住输入框。
     const narrow = window.matchMedia?.('(max-width: 600px)')?.matches ?? layoutWidth <= 600;
     if (narrow) {
+        const sendForm = qs('send_form');
+        const sendRect = sendForm ? sendForm.getBoundingClientRect() : null;
         const panelWidth = Math.max(240, Math.min(layoutWidth, Math.round(visual?.width ?? layoutWidth)) - margin * 2);
+        const rawAnchor = sendRect && sendRect.width > 0 ? sendRect.top - 10 : visibleTop + margin;
+        const anchorY = Math.max(visibleTop + margin, Math.min(rawAnchor, visibleBottom - margin));
+
         panel.style.width = `${panelWidth}px`;
-        panel.style.left = `${margin}px`;
-        panel.style.top = `${visibleTop + margin}px`;
-        panel.style.bottom = 'auto';
-        panel.style.maxHeight = `${Math.max(180, visibleHeight - margin * 2)}px`;
+        panel.style.left = `${Math.max(margin, (layoutWidth - panelWidth) / 2)}px`;
+        panel.style.top = 'auto';
+        panel.style.bottom = `${Math.max(6, layoutHeight - anchorY)}px`;
+        panel.style.maxHeight = `${Math.max(160, anchorY - visibleTop - margin)}px`;
         return;
     }
 
