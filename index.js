@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.19.1';
+const VERSION = '0.19.2';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -422,10 +422,22 @@ async function translateWithSTServer(text, lang) {
         if (!response.ok) {
             throw new Error(`ST 服务器翻译失败（${response.status}）`);
         }
-        const data = await response.json().catch(() => ({}));
-        const translated = extractTranslatedText(data);
+
+        // ST 这个接口返回的是**纯文本**（不是 JSON），所以先读 text；
+        // 若某些版本返回 JSON，再尝试按 JSON 解析。
+        const raw = String(await response.text()).trim();
+        let translated = raw;
+        if (raw.startsWith('{') || raw.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(raw);
+                translated = extractTranslatedText(parsed) || raw;
+            } catch {
+                /* 不是 JSON，就当纯文本用 */
+            }
+        }
+
         if (!translated) {
-            console.warn(TAG, '服务器翻译返回无法解析：', JSON.stringify(data).slice(0, 300));
+            console.warn(TAG, '服务器翻译返回为空：', raw.slice(0, 300));
             throw new Error('ST 服务器返回空译文');
         }
         results.push(translated);
