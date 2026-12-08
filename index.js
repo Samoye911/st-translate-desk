@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.19.2';
+const VERSION = '0.19.3';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -717,6 +717,19 @@ function positionPanel() {
 
     const margin = BALL_MARGIN;
     const gap = 12;
+
+    // 手机上不再“贴着悬浮球”：直接铺在可见区顶部。
+    // 球被拖到下半屏时，锚定法容易把面板算到屏幕外，这样彻底绕开。
+    const narrow = window.matchMedia?.('(max-width: 600px)')?.matches ?? layoutWidth <= 600;
+    if (narrow) {
+        const panelWidth = Math.max(240, Math.min(layoutWidth, Math.round(visual?.width ?? layoutWidth)) - margin * 2);
+        panel.style.width = `${panelWidth}px`;
+        panel.style.left = `${margin}px`;
+        panel.style.top = `${visibleTop + margin}px`;
+        panel.style.bottom = 'auto';
+        panel.style.maxHeight = `${Math.max(180, visibleHeight - margin * 2)}px`;
+        return;
+    }
 
     // 宽度跟着聊天输入条走，但不超出可见宽度
     const sendForm = qs('send_form');

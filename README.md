@@ -33,4 +33,4 @@ https://github.com/Samoye911/st-translate-desk
 
 引擎怎么选、敬语 / 粤语用法、斜杠命令、常见问题、开发与发布流程：**[USAGE.md](USAGE.md)**
 
-许可：[MIT](LICENSE) · 当前版本 v0.19.0
+许可：[MIT](LICENSE) · 当前版本 v0.19.3
