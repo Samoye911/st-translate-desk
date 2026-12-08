@@ -19,6 +19,52 @@
     --td-accent-line: color-mix(in srgb, var(--td-accent) 45%, transparent);
 }
 
+/* ---------- 面板配色：固定浅色 / 深色，面板上手动切换 ---------- */
+
+.td-panel.td-theme-light,
+.td-ball.td-theme-light {
+    --td-ink: #23232a;
+    --td-accent: #3f6fd8;
+    --td-line: rgba(0, 0, 0, 0.12);
+    --td-tint-weak: rgba(0, 0, 0, 0.03);
+    --td-tint: rgba(0, 0, 0, 0.05);
+    --td-tint-strong: rgba(0, 0, 0, 0.09);
+    --td-accent-tint: rgba(63, 111, 216, 0.12);
+    --td-accent-line: rgba(63, 111, 216, 0.45);
+    color: #23232a;
+}
+
+.td-panel.td-theme-light {
+    background-color: #f8f8fb;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 45%);
+}
+
+.td-ball.td-theme-light {
+    background: #f8f8fb;
+}
+
+.td-panel.td-theme-dark,
+.td-ball.td-theme-dark {
+    --td-ink: #eaeaef;
+    --td-accent: #8ab4f8;
+    --td-line: rgba(255, 255, 255, 0.16);
+    --td-tint-weak: rgba(255, 255, 255, 0.04);
+    --td-tint: rgba(255, 255, 255, 0.07);
+    --td-tint-strong: rgba(255, 255, 255, 0.12);
+    --td-accent-tint: rgba(138, 180, 248, 0.16);
+    --td-accent-line: rgba(138, 180, 248, 0.45);
+    color: #eaeaef;
+}
+
+.td-panel.td-theme-dark {
+    background-color: #1b1b20;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0) 45%);
+}
+
+.td-ball.td-theme-dark {
+    background: #1b1b20;
+}
+
 /* ---------- 输入条旁的开关按钮 ---------- */
 
 #td_open.td-open-btn {
@@ -67,9 +113,7 @@
     color: var(--td-accent);
     font-size: 1.05em;
     border: 1px solid var(--td-accent-line);
-    background: var(--SmartThemeBlurTintColor, rgba(22, 22, 27, 0.78));
-    backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
-    -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+    background: #1b1b20;
     box-shadow:
         0 10px 26px rgba(0, 0, 0, 0.32),
         inset 0 1px 0 var(--td-tint-strong);
@@ -119,10 +163,8 @@
     overflow: hidden;
     border-radius: 14px;
     border: 1px solid var(--td-line);
-    background-color: var(--SmartThemeBlurTintColor, rgba(24, 24, 28, 0.92));
+    background-color: #1b1b20;
     background-image: linear-gradient(180deg, var(--td-tint), transparent 45%);
-    backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
-    -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
     box-shadow:
         0 18px 48px -14px rgba(0, 0, 0, 0.42),
         0 2px 8px rgba(0, 0, 0, 0.16);
@@ -639,69 +681,104 @@
 
     .td-panel .td-head {
         gap: 6px;
-        padding: 10px 12px;
+        padding: 9px 11px;
     }
 
-    /* 手指点得准：按钮和胶囊都放大到 ~38px */
-    .td-panel .td-btn {
-        height: 38px;
-        padding: 0 14px;
-        font-size: 0.95em;
-    }
-
+    /* 头部所有控件统一高度和字号，别再一大一小 */
+    .td-panel .td-lang,
+    .td-panel .td-chip,
     .td-panel .td-icon-btn {
-        width: 32px;
-        height: 32px;
-        font-size: 1em;
-    }
-
-    .td-panel .td-chip {
         height: 30px;
-        max-width: 7.5em;
-        padding: 0 10px;
-        font-size: 0.85em;
+        box-sizing: border-box;
+        font-size: 0.82em;
     }
 
     .td-panel .td-lang {
-        padding: 3px 4px 3px 10px;
+        padding: 0 6px 0 9px;
+        gap: 4px;
     }
 
     .td-panel .td-lang select {
-        font-size: 0.92em;
+        font-size: 0.95em;
+        padding: 0 2px;
     }
 
-    /* 状态单独占一行，别和按钮抢位置 */
-    .td-panel .td-tools-row {
-        flex-wrap: wrap;
-        row-gap: 6px;
+    .td-panel .td-chip {
+        max-width: 7em;
+        padding: 0 9px;
     }
 
-    .td-panel .td-status {
-        flex-basis: 100%;
-        margin-left: 0;
-        white-space: normal;
-        text-align: left;
-    }
-
-    /* 语气条：输入框占满一行，勾选在下面 */
-    .td-panel .td-style-strip {
-        flex-wrap: wrap;
-    }
-
-    .td-panel .td-style-input {
-        flex-basis: 100%;
-        height: 34px;
+    .td-panel .td-icon-btn {
+        width: 30px;
         font-size: 0.95em;
     }
 
+    /* 状态回到「清空」右边的空白里，省掉一整行 */
+    .td-panel .td-tools-row {
+        flex-wrap: nowrap;
+        gap: 6px;
+    }
+
+    .td-panel .td-status {
+        flex: 1 1 auto;
+        min-width: 0;
+        margin-left: 6px;
+        white-space: nowrap;
+        text-align: right;
+    }
+
+    .td-panel .td-btn {
+        height: 36px;
+        padding: 0 12px;
+        font-size: 0.92em;
+    }
+
+    /* 手机上没 Ctrl 键，这个提示没意义，省宽度 */
+    .td-panel .td-kbd {
+        display: none;
+    }
+
+    /* 语气条压成一行：输入框 + 勾选 */
+    .td-panel .td-style-strip {
+        flex-wrap: nowrap;
+        padding: 6px 8px;
+        gap: 7px;
+    }
+
+    .td-panel .td-style-input {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 32px;
+        padding: 0 9px;
+        font-size: 0.92em;
+    }
+
     .td-panel .td-style-check {
-        font-size: 0.85em;
-        padding: 2px 0;
+        font-size: 0.78em;
+        padding: 0;
+    }
+
+    .td-panel .td-body {
+        gap: 8px;
+        padding: 10px 12px;
+    }
+
+    .td-panel .td-field {
+        min-height: 72px;
+    }
+
+    .td-panel .td-label {
+        font-size: 0.74em;
     }
 
     .td-panel .td-textarea {
-        font-size: 1em;
-        padding: 10px 12px;
+        font-size: 0.98em;
+        padding: 8px 10px;
+    }
+
+    .td-panel .td-foot {
+        gap: 6px;
+        padding: 7px 10px;
     }
 
     .td-panel .td-foot .td-btn {
