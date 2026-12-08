@@ -1,0 +1,10 @@
+{
+    "display_name": "译栈 Translate Desk",
+    "loading_order": 100,
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Samoye911",
+    "version": "0.12.0",
+    "homePage": "https://github.com/Samoye911/st-translate-desk",
+    "auto_update": false
+}

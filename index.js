@@ -1,0 +1,1653 @@
+/* ============================================================
+ * 译栈 Translate Desk
+ * 一个给 SillyTavern 用的翻译工作台：
+ *   上方写中文 → 下方实时预览译文 → 确认后一键插进 ST 的聊天输入框
+ *   可选插入「仅译文」或「“译文”（原文）」
+ *
+ * 引擎：ST 当前模型 / Google 免费接口 / DeepL / OpenAI 兼容接口
+ * 不依赖任何打包工具，单文件 + style.css，可直接丢进 third-party。
+ * ============================================================ */
+
+const MODULE_NAME = 'translate_desk';
+const TAG = '[译栈]';
+const VERSION = '0.12.0';
+// 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
+const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
+const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
+
+const LANGUAGES = [
+    { code: 'en',    zh: '英语',     name: 'English',             google: 'en',    deepl: 'EN-US' },
+    { code: 'ja',    zh: '日语',     name: 'Japanese',            google: 'ja',    deepl: 'JA' },
+    { code: 'ko',    zh: '韩语',     name: 'Korean',              google: 'ko',    deepl: 'KO' },
+    { code: 'zh-TW', zh: '繁体中文', name: 'Traditional Chinese', google: 'zh-TW', deepl: 'ZH-HANT' },
+    { code: 'zh-CN', zh: '简体中文', name: 'Simplified Chinese',  google: 'zh-CN', deepl: 'ZH-HANS' },
+    {
+        code: 'yue', zh: '粤语', name: '粤语（Cantonese）', google: 'yue', deepl: '',
+        note: '写成香港/广东通行的书面粤语：用繁体字，该用 唔、係、咗、哋、嘅、佢、咩 等粤语用字就用，不要写成普通话。',
+    },
+    { code: 'ru',    zh: '俄语',     name: 'Russian',             google: 'ru',    deepl: 'RU' },
+    { code: 'fr',    zh: '法语',     name: 'French',              google: 'fr',    deepl: 'FR' },
+    { code: 'de',    zh: '德语',     name: 'German',              google: 'de',    deepl: 'DE' },
+    { code: 'es',    zh: '西班牙语', name: 'Spanish',             google: 'es',    deepl: 'ES' },
+    { code: 'pt',    zh: '葡萄牙语', name: 'Portuguese',          google: 'pt',    deepl: 'PT-BR' },
+    { code: 'it',    zh: '意大利语', name: 'Italian',             google: 'it',    deepl: 'IT' },
+    { code: 'pl',    zh: '波兰语',   name: 'Polish',              google: 'pl',    deepl: 'PL' },
+    { code: 'nl',    zh: '荷兰语',   name: 'Dutch',               google: 'nl',    deepl: 'NL' },
+    { code: 'tr',    zh: '土耳其语', name: 'Turkish',             google: 'tr',    deepl: 'TR' },
+    { code: 'uk',    zh: '乌克兰语', name: 'Ukrainian',           google: 'uk',    deepl: 'UK' },
+    { code: 'ar',    zh: '阿拉伯语', name: 'Arabic',              google: 'ar',    deepl: 'AR' },
+];
+
+const ENGINES = [
+    { id: 'st',     zh: 'ST 当前模型（走你自己的 API，不用额外密钥）' },
+    { id: 'google', zh: 'Google 免费接口（免密钥）' },
+    { id: 'deepl',  zh: 'DeepL（需要 API Key）' },
+    { id: 'openai', zh: 'OpenAI 兼容接口（自定义地址/密钥）' },
+];
+
+// 内置翻译提示词：不出现在设置界面里，想改就改这里
+const LLM_PROMPT = [
+    '你是一名专业翻译，只做翻译，不做解释。',
+    '把用户给的文本翻译成{lang}。',
+    '输出要求：',
+    '1. 只输出译文本身：不要加引号、不要加「译文：」之类的标签、不要重复原文。',
+    '2. 保留原文的换行和段落划分。',
+    '3. 人名、地名、专有名词用{lang}里的通用写法。',
+    '4. 原文里如果已经混有{lang}的内容，保持原样。',
+].join('\n');
+
+const DEFAULT_SETTINGS = Object.freeze({
+    enabled: true,
+    ballEnabled: true,
+    showInputButton: false,
+    ballPos: null,                     // { x, y } 归一化坐标（0~1），换窗口大小也不跑偏
+    engine: 'st',
+    sourceLang: 'auto',                // auto | yue（粤语原文 → 转写目标语言）
+    targetLang: 'en',
+    styleHint: '',                     // 留空 = 普通机翻
+    useContext: false,                 // 勾上才把最近对话塞进提示词
+    insertMode: 'cursor',              // cursor | replace | append
+    pairTemplate: DEFAULT_PAIR_TEMPLATE,
+    hotkey: true,
+    deeplKey: '',
+    deeplPlan: 'free',
+    openaiBaseUrl: 'https://api.openai.com/v1',
+    openaiKey: '',
+    openaiModel: 'gpt-4o-mini',
+});
+
+const state = {
+    inited: false,
+    busy: false,
+};
+
+/* ============================================================
+ * 基础工具
+ * ============================================================ */
+
+function getContext() {
+    return globalThis.SillyTavern?.getContext?.() ?? null;
+}
+
+function qs(id) {
+    return document.getElementById(id);
+}
+
+function findLang(code) {
+    return LANGUAGES.find(l => l.code === code) ?? LANGUAGES[0];
+}
+
+/** 取最近几条对话，只给模型判断语气用（提示词里明确要求不要翻译它） */
+function collectContextSnippet(maxMessages = 4, maxChars = 240) {
+    const ctx = getContext();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const userName = ctx?.name1 || '我';
+    const characterName = ctx?.name2 || '角色';
+    return chat
+        .filter(message => typeof message?.mes === 'string' && message.mes.trim())
+        .slice(-maxMessages)
+        .map(message => {
+            const who = message.is_user ? userName : (message.name || characterName);
+            const text = message.mes.replace(/\s+/g, ' ').trim().slice(0, maxChars);
+            return `${who}：${text}`;
+        })
+        .join('\n');
+}
+
+/** 源语言是粤语时，得明确要求「转写」，否则模型容易当成中文原样放过 */
+function sourceInstruction(settings) {
+    if (settings?.sourceLang !== 'yue') {
+        return '';
+    }
+    return '原文是粤语（口语或书面粤语）。先理解意思，再转写成目标语言：如果目标是中文，输出标准普通话书面语，'
+        + '不要保留 唔、係、咗、哋、嘅、佢、咩 等粤语用字，也不要逐字硬译。'
+        + '上面「原文里如果已经混有目标语言的内容，保持原样」这一条对粤语原文不适用。';
+}
+
+/**
+ * 拼系统提示词。
+ * 什么都没填 = 只有基础翻译要求（普通机翻），不额外加语境、不烧多余 token。
+ */
+function buildPrompt(lang, settings) {
+    const parts = [LLM_PROMPT.replaceAll('{lang}', lang.name)];
+    const sourceNote = sourceInstruction(settings);
+    if (sourceNote) {
+        parts.push(sourceNote);
+    }
+    if (lang.note) {
+        parts.push(lang.note);
+    }
+
+    const hint = String(settings?.styleHint ?? '').trim();
+    if (hint) {
+        parts.push(`用户指定的翻译要求（优先遵守）：${hint}`);
+    }
+
+    if (settings?.useContext) {
+        const snippet = collectContextSnippet();
+        if (snippet) {
+            parts.push(`【当前对话语境，只用来判断人物关系和语气，不要翻译或复述它】\n${snippet}`);
+            const isJa = lang.code === 'ja';
+            const isKo = lang.code === 'ko';
+            if (isJa || isKo) {
+                parts.push(
+                    `敬语等级：根据上面的对话语境判断人物关系与场合，自然选择${isJa ? ' です・ます 敬体或 常体（だ・である）' : ' 존댓말 或 반말'}，全篇保持一致；语境不足时用中性礼貌体。`,
+                );
+            } else {
+                parts.push('语气：根据上面的对话语境选择正式或口语化的表达，全篇保持一致。');
+            }
+        }
+    }
+
+    return parts.join('\n');
+}
+
+function getSettings() {
+    const ctx = getContext();
+    if (!ctx?.extensionSettings) {
+        throw new Error('SillyTavern 上下文不可用');
+    }
+    if (!ctx.extensionSettings[MODULE_NAME]) {
+        ctx.extensionSettings[MODULE_NAME] = structuredClone(DEFAULT_SETTINGS);
+    }
+    const settings = ctx.extensionSettings[MODULE_NAME];
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+        if (!Object.hasOwn(settings, key)) {
+            settings[key] = structuredClone(DEFAULT_SETTINGS[key]);
+        }
+    }
+    return settings;
+}
+
+function saveSettings() {
+    const ctx = getContext();
+    if (typeof ctx?.saveSettingsDebounced === 'function') {
+        ctx.saveSettingsDebounced();
+    } else if (typeof ctx?.saveSettings === 'function') {
+        ctx.saveSettings();
+    }
+}
+
+function toast(kind, message) {
+    const t = globalThis.toastr;
+    if (t?.error && kind === 'error') {
+        t.error(message, '译栈');
+    } else if (t?.success && kind === 'success') {
+        t.success(message, '译栈');
+    }
+    if (!t) {
+        console[kind === 'error' ? 'error' : 'log'](TAG, message);
+    }
+}
+
+function toastError(message) {
+    toast('error', message);
+}
+
+function toastSuccess(message) {
+    toast('success', message);
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } catch (error) {
+        if (error?.name === 'AbortError') {
+            throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+        }
+        if (/Failed to fetch|NetworkError|Load failed/i.test(String(error?.message))) {
+            throw new Error('请求发不出去：可能是浏览器 CORS 限制或网络不通（可换引擎试试）');
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** 按段落切块，避免单次请求过长 */
+function chunkText(text, limit = 1200) {
+    if (text.length <= limit) {
+        return [text];
+    }
+    const units = text.match(/[^\n]+\n*|\n+/g) ?? [text];
+    const chunks = [];
+    let buffer = '';
+    const flush = () => {
+        if (buffer) {
+            chunks.push(buffer);
+            buffer = '';
+        }
+    };
+    for (const unit of units) {
+        if (unit.length > limit) {
+            flush();
+            for (let i = 0; i < unit.length; i += limit) {
+                chunks.push(unit.slice(i, i + limit));
+            }
+            continue;
+        }
+        if ((buffer + unit).length > limit) {
+            flush();
+        }
+        buffer += unit;
+    }
+    flush();
+    return chunks.filter(c => c.trim().length > 0);
+}
+
+/** 清理模型输出里常见的包装 */
+function tidyOutput(raw) {
+    let out = String(raw ?? '').trim();
+    if (!out) {
+        throw new Error('引擎返回了空内容');
+    }
+    out = out.replace(/^```[a-zA-Z]*\n?/, '').replace(/\n?```$/, '').trim();
+    out = out.replace(/^(译文|翻译结果|翻译|Translation|Translated text)\s*[:：]\s*/i, '');
+    const wrappers = [
+        ['"', '"'], ['“', '”'], ['「', '」'], ['『', '』'], ['**', '**'],
+    ];
+    for (const [open, close] of wrappers) {
+        if (out.length > open.length + close.length && out.startsWith(open) && out.endsWith(close)) {
+            out = out.slice(open.length, out.length - close.length).trim();
+            break;
+        }
+    }
+    return out;
+}
+
+/* ============================================================
+ * 翻译引擎
+ * ============================================================ */
+
+async function translateWithSTModel(text, lang, settings) {
+    const ctx = getContext();
+    const systemPrompt = buildPrompt(lang, settings);
+    const responseLength = Math.min(4000, Math.max(256, Math.ceil(text.length * 2.2)));
+
+    if (typeof ctx?.generateRaw === 'function') {
+        try {
+            const raw = await ctx.generateRaw({ prompt: text, systemPrompt, responseLength });
+            return tidyOutput(raw);
+        } catch (error) {
+            if (typeof ctx.generateQuietPrompt !== 'function') {
+                throw error;
+            }
+            console.warn(TAG, 'generateRaw 失败，改用 generateQuietPrompt', error);
+        }
+    }
+
+    if (typeof ctx?.generateQuietPrompt === 'function') {
+        const raw = await ctx.generateQuietPrompt({
+            quietPrompt: `${systemPrompt}\n\n----- 待翻译原文 -----\n${text}`,
+            quietName: 'Translator',
+            responseLength,
+        });
+        return tidyOutput(raw);
+    }
+
+    throw new Error('当前 ST 版本缺少 generateRaw，请升级 SillyTavern');
+}
+
+async function translateWithGoogle(text, lang, settings) {
+    const sourceCode = settings?.sourceLang === 'yue' ? 'yue' : 'auto';
+    const chunks = chunkText(text, 1200);
+    const results = [];
+    for (const chunk of chunks) {
+        const url = 'https://translate.googleapis.com/translate_a/single'
+            + `?client=gtx&sl=${sourceCode}&tl=${encodeURIComponent(lang.google)}&dt=t`
+            + `&q=${encodeURIComponent(chunk)}`;
+        const response = await fetchWithTimeout(url, {}, 20000);
+        if (!response.ok) {
+            throw new Error(`Google 接口返回 ${response.status}`);
+        }
+        const data = await response.json();
+        const segment = Array.isArray(data?.[0])
+            ? data[0].map(part => part?.[0] ?? '').join('')
+            : '';
+        if (!segment.trim()) {
+            throw new Error('Google 返回空译文');
+        }
+        results.push(segment.trim());
+    }
+    return results.join('\n');
+}
+
+async function translateWithDeepL(text, lang, settings) {
+    if (!lang.deepl) {
+        throw new Error(`DeepL 不支持${lang.zh}，换「ST 当前模型」或「Google 免费接口」`);
+    }
+    const key = String(settings.deeplKey || '').trim();
+    if (!key) {
+        throw new Error('还没填 DeepL API Key（扩展设置 → DeepL）');
+    }
+    const endpoint = settings.deeplPlan === 'pro'
+        ? 'https://api.deepl.com/v2/translate'
+        : 'https://api-free.deepl.com/v2/translate';
+
+    const results = [];
+    for (const chunk of chunkText(text, 1200)) {
+        const body = new URLSearchParams();
+        body.set('text', chunk);
+        body.set('target_lang', lang.deepl);
+        body.set('preserve_formatting', '1');
+        const response = await fetchWithTimeout(endpoint, {
+            method: 'POST',
+            headers: {
+                'Authorization': `DeepL-Auth-Key ${key}`,
+                'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body,
+        }, 30000);
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(`DeepL 返回 ${response.status}${detail ? `：${detail.slice(0, 160)}` : ''}`);
+        }
+        const data = await response.json();
+        const translated = (data?.translations ?? []).map(item => item.text).join('\n');
+        if (!translated.trim()) {
+            throw new Error('DeepL 返回空译文');
+        }
+        results.push(translated.trim());
+    }
+    return results.join('\n');
+}
+
+async function translateWithOpenAI(text, lang, settings) {
+    const baseUrl = String(settings.openaiBaseUrl || '').trim().replace(/\/+$/, '');
+    if (!baseUrl) {
+        throw new Error('还没填接口地址（扩展设置 → OpenAI 兼容接口）');
+    }
+    const url = /\/chat\/completions$/.test(baseUrl) ? baseUrl : `${baseUrl}/chat/completions`;
+    const headers = { 'Content-Type': 'application/json' };
+    const key = String(settings.openaiKey || '').trim();
+    if (key) {
+        headers['Authorization'] = `Bearer ${key}`;
+    }
+
+    const results = [];
+    for (const chunk of chunkText(text, 3000)) {
+        const response = await fetchWithTimeout(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                model: settings.openaiModel,
+                temperature: 0.2,
+                messages: [
+                    { role: 'system', content: buildPrompt(lang, settings) },
+                    { role: 'user', content: chunk },
+                ],
+            }),
+        }, 60000);
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            throw new Error(`接口返回 ${response.status}${detail ? `：${detail.slice(0, 160)}` : ''}`);
+        }
+        const data = await response.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (!content || !String(content).trim()) {
+            throw new Error('接口返回空译文');
+        }
+        results.push(tidyOutput(content));
+    }
+    return results.join('\n');
+}
+
+/**
+ * 统一入口
+ * @param {string} text 原文
+ * @param {string} [langCode] 目标语言代码
+ * @returns {Promise<string>} 译文
+ */
+async function translateText(text, langCode) {
+    const source = String(text ?? '').trim();
+    if (!source) {
+        throw new Error('没有要翻译的内容');
+    }
+    const settings = getSettings();
+    const lang = findLang(langCode || settings.targetLang);
+
+    switch (settings.engine) {
+        case 'google':
+            return translateWithGoogle(source, lang, settings);
+        case 'deepl':
+            return translateWithDeepL(source, lang, settings);
+        case 'openai':
+            return translateWithOpenAI(source, lang, settings);
+        case 'st':
+        default:
+            return translateWithSTModel(source, lang, settings);
+    }
+}
+
+function engineLabel() {
+    const id = getSettings().engine;
+    return ENGINES.find(e => e.id === id)?.zh.split('（')[0] ?? id;
+}
+
+/* ============================================================
+ * 插入到聊天输入框
+ * ============================================================ */
+
+function renderPair(translation, original) {
+    const template = getSettings().pairTemplate || DEFAULT_PAIR_TEMPLATE;
+    return template
+        .replaceAll('{translation}', translation)
+        .replaceAll('{original}', original);
+}
+
+function insertIntoChatBox(text) {
+    const textarea = qs('send_textarea');
+    if (!textarea) {
+        toastError('没找到聊天输入框（#send_textarea），可能界面版本不匹配');
+        return false;
+    }
+    const settings = getSettings();
+    const value = textarea.value ?? '';
+    let caret = 0;
+
+    if (settings.insertMode === 'replace' || value.trim() === '') {
+        textarea.value = text;
+        caret = text.length;
+    } else if (settings.insertMode === 'append') {
+        textarea.value = value.replace(/[\s\u3000]+$/, '') + (value.trim() ? '\n' : '') + text;
+        caret = textarea.value.length;
+    } else {
+        const start = textarea.selectionStart ?? value.length;
+        const end = textarea.selectionEnd ?? start;
+        textarea.value = value.slice(0, start) + text + value.slice(end);
+        caret = start + text.length;
+    }
+
+    try {
+        textarea.setSelectionRange(caret, caret);
+    } catch { /* 某些浏览器对隐藏元素会抛错，忽略 */ }
+
+    // 原生 input 事件就够：ST 用 jQuery .on('input') 绑定，底层同样是 addEventListener
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    textarea.focus();
+    globalThis.autoResizeSendTextarea?.();
+    return true;
+}
+
+/* ============================================================
+ * 面板 UI
+ * ============================================================ */
+
+function panelHtml() {
+    const langOptions = LANGUAGES
+        .map(l => `<option value="${l.code}">${l.zh}</option>`)
+        .join('');
+    return `
+<div class="td-head">
+    <div class="td-badge"><i class="fa-solid fa-language"></i></div>
+    <div class="td-title">译栈</div>
+    <div class="td-tools">
+        <div class="td-lang">
+            <i class="fa-solid fa-globe td-lang-icon"></i>
+            <select id="td_lang" title="目标语言">${langOptions}</select>
+        </div>
+        <div id="td_style_chip" class="td-chip" title="语气 / 敬语" role="button" tabindex="0">
+            <i class="fa-solid fa-sliders"></i><span id="td_style_chip_text">语气</span>
+        </div>
+        <div id="td_close" class="td-icon-btn" title="关闭（Esc）"><i class="fa-solid fa-xmark"></i></div>
+    </div>
+</div>
+<div class="td-body">
+    <div id="td_style_strip" class="td-style-strip td-hidden">
+        <input id="td_style_input" class="td-style-input" type="text"
+            placeholder="留空即普通机翻">
+        <label class="td-style-check" for="td_style_context">
+            <input id="td_style_context" type="checkbox">
+            <span>参考最近对话</span>
+        </label>
+    </div>
+    <div class="td-field">
+        <div class="td-label">
+            <span>原文</span>
+            <span class="td-count" id="td_count">0 字</span>
+        </div>
+        <textarea id="td_src" class="td-textarea" placeholder="在这里写中文…"></textarea>
+    </div>
+    <div class="td-tools-row">
+        <button id="td_run" class="td-btn td-btn-primary" type="button">
+            <i class="fa-solid fa-wand-magic-sparkles"></i><span>翻译</span><span class="td-kbd">Ctrl ↵</span>
+        </button>
+        <button id="td_clear" class="td-btn" type="button">清空</button>
+        <div id="td_status" class="td-status"></div>
+    </div>
+    <div class="td-field">
+        <div class="td-label">
+            <span>译文</span>
+            <span class="td-hint">可以直接改</span>
+        </div>
+        <textarea id="td_out" class="td-textarea" placeholder="译文会出现在这里"></textarea>
+    </div>
+</div>
+<div class="td-foot">
+    <button id="td_insert_only" class="td-btn td-btn-primary" type="button">
+        <i class="fa-solid fa-arrow-right-to-bracket"></i><span>插入译文</span>
+    </button>
+    <button id="td_insert_pair" class="td-btn" type="button">插入 “译文”（原文）</button>
+    <button id="td_copy" class="td-icon-btn td-copy" type="button" title="复制译文"><i class="fa-regular fa-copy"></i></button>
+</div>`;
+}
+
+function updateCharCount() {
+    const node = qs('td_count');
+    if (!node) {
+        return;
+    }
+    const length = qs('td_src')?.value.length ?? 0;
+    node.textContent = `${length} 字`;
+}
+
+function setStatus(message, isError = false) {
+    const node = qs('td_status');
+    if (!node) {
+        return;
+    }
+    node.textContent = message;
+    node.classList.toggle('td-status-error', isError);
+}
+
+function isPanelOpen() {
+    const panel = qs('td_panel');
+    return !!panel && !panel.classList.contains('td-hidden');
+}
+
+function positionPanel() {
+    const panel = qs('td_panel');
+    if (!panel || panel.classList.contains('td-hidden')) {
+        return;
+    }
+    const viewportWidth = Math.round(window.visualViewport?.width ?? window.innerWidth ?? 1280);
+    const viewportHeight = Math.round(window.visualViewport?.height ?? window.innerHeight ?? 800);
+    const margin = BALL_MARGIN;
+    const gap = 12;
+
+    // 宽度跟着聊天输入条走
+    const sendForm = qs('send_form');
+    const sendFormRect = sendForm ? sendForm.getBoundingClientRect() : null;
+    let width = Math.min(560, viewportWidth - margin * 2);
+    if (sendFormRect && sendFormRect.width > 0) {
+        width = Math.min(560, Math.max(320, sendFormRect.width - 8));
+    }
+    width = Math.max(280, Math.min(width, viewportWidth - margin * 2));
+    panel.style.width = `${width}px`;
+
+    const ball = qs('td_ball');
+    const ballVisible = ball && !ball.classList.contains('td-hidden');
+    const ballRect = ballVisible ? ball.getBoundingClientRect() : null;
+
+    let left;
+    let anchorY;          // 面板贴着这条线
+    let above;
+
+    if (ballRect && ballRect.width > 0) {
+        left = ballRect.left + ballRect.width / 2 - width / 2;
+        // 球上方能放下 260px 就放上面，否则放下面
+        above = (ballRect.top - gap - margin) >= 260;
+        anchorY = above ? ballRect.top - gap : ballRect.bottom + gap;
+    } else {
+        const anchorTop = sendFormRect ? sendFormRect.top : viewportHeight - 180;
+        left = (sendFormRect?.left ?? margin) + ((sendFormRect?.width ?? width) - width) / 2;
+        above = true;
+        anchorY = anchorTop - 10;
+    }
+
+    const finalLeft = Math.max(margin, Math.min(left, viewportWidth - width - margin));
+    panel.style.left = `${finalLeft}px`;
+
+    if (above) {
+        // 用 bottom 贴住锚点：内容变高时向上长，不会盖住悬浮球 / 输入条
+        panel.style.bottom = `${Math.max(margin, viewportHeight - anchorY)}px`;
+        panel.style.top = 'auto';
+        panel.style.maxHeight = `${Math.max(180, Math.min(viewportHeight * 0.78, anchorY - margin))}px`;
+    } else {
+        panel.style.bottom = 'auto';
+        panel.style.top = `${Math.max(margin, anchorY)}px`;
+        panel.style.maxHeight = `${Math.max(160, Math.min(viewportHeight * 0.78, viewportHeight - anchorY - margin))}px`;
+    }
+}
+
+function buildPanel() {
+    if (qs('td_panel')) {
+        return;
+    }
+    const panel = document.createElement('div');
+    panel.id = 'td_panel';
+    panel.className = 'td-panel td-hidden';
+    panel.innerHTML = panelHtml();
+    document.body.appendChild(panel);
+
+    const langSelect = qs('td_lang');
+    langSelect.addEventListener('change', () => {
+        const settings = getSettings();
+        settings.targetLang = langSelect.value;
+        saveSettings();
+        syncSettingsUI();
+        setStatus(`目标语言：${findLang(langSelect.value).zh}`);
+    });
+
+    qs('td_close').addEventListener('click', closePanel);
+    qs('td_clear').addEventListener('click', () => {
+        qs('td_src').value = '';
+        qs('td_out').value = '';
+        setStatus('');
+        qs('td_src').focus();
+    });
+    qs('td_run').addEventListener('click', () => {
+        void runTranslate();
+    });
+
+    qs('td_src').addEventListener('keydown', event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            void runTranslate();
+        }
+    });
+
+    qs('td_src').addEventListener('input', updateCharCount);
+    updateCharCount();
+
+    // 面板里的语气设置：和设置页共用同一份 setting
+    qs('td_style_chip').addEventListener('click', () => {
+        const strip = qs('td_style_strip');
+        const showing = !strip.classList.contains('td-hidden');
+        strip.classList.toggle('td-hidden', showing);
+        qs('td_style_chip').classList.toggle('td-active', !showing);
+        if (!showing) {
+            qs('td_style_input').focus();
+        }
+        positionPanel();
+    });
+
+    qs('td_style_input').addEventListener('input', () => {
+        const settings = getSettings();
+        settings.styleHint = qs('td_style_input').value;
+        saveSettings();
+        syncStyleControls();
+    });
+
+    qs('td_style_context').addEventListener('change', () => {
+        const settings = getSettings();
+        settings.useContext = qs('td_style_context').checked;
+        saveSettings();
+        syncStyleControls();
+    });
+
+    qs('td_insert_only').addEventListener('click', () => {
+        const translation = qs('td_out').value.trim();
+        if (!translation) {
+            setStatus('还没有译文', true);
+            return;
+        }
+        if (insertIntoChatBox(translation)) {
+            setStatus('已插入译文');
+            toastSuccess('已插入输入框');
+        }
+    });
+
+    qs('td_insert_pair').addEventListener('click', () => {
+        const translation = qs('td_out').value.trim();
+        const original = qs('td_src').value.trim();
+        if (!translation) {
+            setStatus('还没有译文', true);
+            return;
+        }
+        if (insertIntoChatBox(renderPair(translation, original))) {
+            setStatus('已插入（译文 + 原文）');
+            toastSuccess('已插入“译文”（原文）');
+        }
+    });
+
+    qs('td_copy').addEventListener('click', async () => {
+        const translation = qs('td_out').value.trim();
+        if (!translation) {
+            setStatus('还没有译文', true);
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(translation);
+            setStatus('已复制到剪贴板');
+        } catch {
+            setStatus('复制失败，请手动选中', true);
+        }
+    });
+}
+
+function syncLangSelect() {
+    const select = qs('td_lang');
+    if (!select) {
+        return;
+    }
+    try {
+        select.value = getSettings().targetLang;
+    } catch { /* 上下文还没就绪 */ }
+}
+
+function openPanel(preset = {}) {
+    buildPanel();
+    const panel = qs('td_panel');
+    if (!panel) {
+        return;
+    }
+    syncLangSelect();
+    syncStyleControls();
+    if (typeof preset.src === 'string') {
+        qs('td_src').value = preset.src;
+    }
+    if (typeof preset.out === 'string') {
+        qs('td_out').value = preset.out;
+    }
+    panel.classList.remove('td-hidden');
+    syncLaunchers();
+    positionPanel();
+
+    // 面板打开时，若源文为空而聊天输入框里有字，把它带过来，方便直接翻译
+    const sourceBox = qs('td_src');
+    if (!sourceBox.value.trim()) {
+        const chatBox = qs('send_textarea');
+        const draft = (chatBox?.value ?? '').trim();
+        if (draft) {
+            sourceBox.value = draft;
+        }
+    }
+    updateCharCount();
+    setTimeout(() => sourceBox.focus(), 40);
+}
+
+function closePanel() {
+    const panel = qs('td_panel');
+    if (!panel) {
+        return;
+    }
+    panel.classList.add('td-hidden');
+    syncLaunchers();
+}
+
+function togglePanel() {
+    if (isPanelOpen()) {
+        closePanel();
+    } else {
+        openPanel();
+    }
+}
+
+async function runTranslate() {
+    if (state.busy) {
+        return;
+    }
+    const source = qs('td_src')?.value.trim() ?? '';
+    if (!source) {
+        setStatus('先输入要翻译的内容', true);
+        qs('td_src')?.focus();
+        return;
+    }
+
+    state.busy = true;
+    const runButton = qs('td_run');
+    qs('td_ball')?.classList.add('td-busy');
+    if (runButton) {
+        runButton.disabled = true;
+        runButton.dataset.originalHtml = runButton.innerHTML;
+        runButton.textContent = '翻译中…';
+    }
+    setStatus('翻译中…');
+    const started = performance.now();
+
+    try {
+        const translation = await translateText(source, getSettings().targetLang);
+        const out = qs('td_out');
+        if (out) {
+            out.value = translation;
+        }
+        const elapsed = Math.round(performance.now() - started);
+        setStatus(`${engineLabel()} · ${elapsed}ms · ${translation.length} 字`);
+    } catch (error) {
+        console.error(TAG, error);
+        setStatus(String(error?.message ?? error), true);
+        toastError(String(error?.message ?? error));
+    } finally {
+        state.busy = false;
+        qs('td_ball')?.classList.remove('td-busy');
+        if (runButton) {
+            runButton.disabled = false;
+            if (runButton.dataset.originalHtml) {
+                runButton.innerHTML = runButton.dataset.originalHtml;
+            }
+        }
+    }
+}
+
+/* ============================================================
+ * 启动器：悬浮球 + 输入条按钮
+ * ============================================================ */
+
+const BALL_SIZE = 46;
+const BALL_MARGIN = 10;
+
+function launcherState() {
+    let settings = null;
+    try {
+        settings = getSettings();
+    } catch { /* 上下文还没就绪 */ }
+    const enabled = settings ? settings.enabled !== false : true;
+    return {
+        enabled,
+        ballOn: enabled && (settings ? settings.ballEnabled !== false : true),
+        barOn: enabled && Boolean(settings?.showInputButton),
+    };
+}
+
+function syncLaunchers() {
+    const { enabled, ballOn, barOn } = launcherState();
+    const ball = qs('td_ball');
+    if (ball) {
+        ball.classList.toggle('td-hidden', !ballOn);
+        ball.classList.toggle('td-active', isPanelOpen());
+    }
+    const barButton = qs('td_open');
+    if (barButton) {
+        barButton.classList.toggle('td-hidden', !barOn);
+        barButton.classList.toggle('td-active', isPanelOpen());
+    }
+    if (!enabled) {
+        // 不能直接调 closePanel()：它会回头再调 syncLaunchers，互相递归到爆栈
+        qs('td_panel')?.classList.add('td-hidden');
+    }
+    syncSettingsControls();
+}
+
+function syncSettingsControls() {
+    const { enabled, ballOn, barOn } = launcherState();
+    const master = qs('td_master');
+    if (master) {
+        master.textContent = enabled ? '停用译栈' : '启用译栈';
+    }
+    const ballToggle = qs('td_ball_toggle');
+    if (ballToggle) {
+        ballToggle.textContent = ballOn ? '关闭悬浮球' : '打开悬浮球';
+    }
+    const barToggle = qs('td_bar_toggle');
+    if (barToggle) {
+        barToggle.textContent = barOn ? '关闭输入条按钮' : '打开输入条按钮';
+    }
+    const version = qs('td_version');
+    if (version) {
+        version.textContent = `当前版本 v${VERSION}`;
+    }
+    renderUpdateLink();
+}
+
+/* ---------- 悬浮球 ---------- */
+
+function clampBall(x, y) {
+    const viewportWidth = window.innerWidth || 1280;
+    const viewportHeight = window.innerHeight || 800;
+    return {
+        x: Math.max(BALL_MARGIN, Math.min(x, viewportWidth - BALL_SIZE - BALL_MARGIN)),
+        y: Math.max(BALL_MARGIN, Math.min(y, viewportHeight - BALL_SIZE - BALL_MARGIN)),
+    };
+}
+
+function setBallPosition(x, y) {
+    const ball = qs('td_ball');
+    if (!ball) {
+        return;
+    }
+    const position = clampBall(x, y);
+    ball.style.left = `${position.x}px`;
+    ball.style.top = `${position.y}px`;
+    ball.style.right = 'auto';
+    ball.style.bottom = 'auto';
+}
+
+function defaultBallPosition() {
+    const viewportWidth = window.innerWidth || 1280;
+    const viewportHeight = window.innerHeight || 800;
+    return clampBall(viewportWidth - BALL_SIZE - 22, viewportHeight * 0.78);
+}
+
+function restoreBallPosition() {
+    let saved = null;
+    try {
+        saved = getSettings().ballPos;
+    } catch { /* ignore */ }
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+        const viewportWidth = window.innerWidth || 1280;
+        const viewportHeight = window.innerHeight || 800;
+        setBallPosition(saved.x * viewportWidth, saved.y * viewportHeight);
+        return;
+    }
+    const fallback = defaultBallPosition();
+    setBallPosition(fallback.x, fallback.y);
+}
+
+function persistBallPosition() {
+    const ball = qs('td_ball');
+    if (!ball) {
+        return;
+    }
+    const rect = ball.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || 1280;
+    const viewportHeight = window.innerHeight || 800;
+    try {
+        const settings = getSettings();
+        settings.ballPos = { x: rect.left / viewportWidth, y: rect.top / viewportHeight };
+        saveSettings();
+    } catch { /* ignore */ }
+}
+
+let ballDrag = null;
+
+function onBallPointerDown(event) {
+    if (event.button !== undefined && event.button !== 0) {
+        return;
+    }
+    const ball = event.currentTarget;
+    const rect = ball.getBoundingClientRect();
+    ballDrag = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: rect.left,
+        originY: rect.top,
+        moved: false,
+        ball,
+    };
+    ball.classList.add('td-ball-dragging');
+    event.preventDefault?.();
+}
+
+function onBallPointerMove(event) {
+    if (!ballDrag || event.pointerId !== ballDrag.pointerId) {
+        return;
+    }
+    const dx = event.clientX - ballDrag.startX;
+    const dy = event.clientY - ballDrag.startY;
+    if (!ballDrag.moved && Math.hypot(dx, dy) < 4) {
+        return;
+    }
+    ballDrag.moved = true;
+    setBallPosition(ballDrag.originX + dx, ballDrag.originY + dy);
+}
+
+function onBallPointerUp(event) {
+    if (!ballDrag || event.pointerId !== ballDrag.pointerId) {
+        return;
+    }
+    const { ball, moved } = ballDrag;
+    ballDrag = null;
+    ball.classList.remove('td-ball-dragging');
+    if (moved) {
+        persistBallPosition();
+        positionPanel();
+        return;
+    }
+    togglePanel();
+}
+
+function ensureBall() {
+    if (qs('td_ball')) {
+        return;
+    }
+    const ball = document.createElement('div');
+    ball.id = 'td_ball';
+    ball.className = 'td-ball';
+    ball.title = '译栈 · 点一下开关面板，按住可以拖动';
+    ball.innerHTML = '<i class="fa-solid fa-language"></i>';
+    ball.addEventListener('pointerdown', onBallPointerDown);
+    document.body.appendChild(ball);
+    restoreBallPosition();
+    window.addEventListener('pointermove', onBallPointerMove);
+    window.addEventListener('pointerup', onBallPointerUp);
+    window.addEventListener('pointercancel', onBallPointerUp);
+}
+
+/* ---------- 输入条按钮 ---------- */
+
+function ensureInputButton() {
+    if (qs('td_open')) {
+        return;
+    }
+    const host = qs('leftSendForm') ?? qs('rightSendForm') ?? qs('send_form');
+    if (!host) {
+        console.warn(TAG, '没找到输入条容器，按钮先不挂载');
+        return;
+    }
+    const button = document.createElement('div');
+    button.id = 'td_open';
+    button.className = 'td-open-btn';
+    button.title = '译栈 · Alt+T';
+    button.innerHTML = '<i class="fa-solid fa-language"></i>';
+    button.addEventListener('click', () => togglePanel());
+
+    if (host.id === 'send_form') {
+        host.insertBefore(button, qs('send_but') ?? null);
+    } else {
+        host.prepend(button);
+    }
+}
+
+/* ============================================================
+ * 设置面板
+ * ============================================================ */
+
+function settingsHtml() {
+    const engineOptions = ENGINES
+        .map(e => `<option value="${e.id}">${e.zh}</option>`)
+        .join('');
+    const langOptions = LANGUAGES
+        .map(l => `<option value="${l.code}">${l.zh}</option>`)
+        .join('');
+    return `
+<div class="td-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>译栈 Translate Desk</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="td-ctl">
+                <button id="td_master" class="menu_button td-ctl-main" type="button">停用译栈</button>
+            </div>
+            <div class="td-ctl-row">
+                <button id="td_ball_toggle" class="menu_button" type="button">关闭悬浮球</button>
+                <button id="td_bar_toggle" class="menu_button" type="button">打开输入条按钮</button>
+            </div>
+            <div class="td-version-row">
+                <span id="td_version">当前版本</span>
+                <span id="td_update" class="td-link" role="button" tabindex="0">检查更新</span>
+            </div>
+            <div class="td-hint td-hint-tight">更新地址内置在扩展里，不需要你填；提示词也是内置的。</div>
+            <div class="td-divider">翻译</div>
+            <label class="td-row" for="td_engine">
+                <span>翻译引擎</span>
+                <select id="td_engine" class="text_pole">${engineOptions}</select>
+            </label>
+            <div class="td-hint td-hint-tight td-hidden" id="td_engine_hint"></div>
+            <label class="td-row" for="td_source_lang">
+                <span>源语言</span>
+                <select id="td_source_lang" class="text_pole">
+                    <option value="auto">自动识别（默认）</option>
+                    <option value="yue">粤语（转写成目标语言）</option>
+                </select>
+            </label>
+            <label class="td-row" for="td_target_lang">
+                <span>默认目标语言</span>
+                <select id="td_target_lang" class="text_pole">${langOptions}</select>
+            </label>
+            <div id="td_register_block">
+                <label class="td-row" for="td_style_hint">
+                    <span>语气 / 敬语</span>
+                    <input id="td_style_hint" class="text_pole" type="text"
+                        placeholder="留空即普通机翻，例：韩语半语，语气随意">
+                </label>
+                <label class="checkbox_label" for="td_use_context">
+                    <input id="td_use_context" type="checkbox">
+                    <span>带上最近 4 条对话，让模型自己判断敬语等级</span>
+                </label>
+            </div>
+            <label class="td-row" for="td_insert_mode">
+                <span>插入方式</span>
+                <select id="td_insert_mode" class="text_pole">
+                    <option value="cursor">光标处插入</option>
+                    <option value="replace">替换整段</option>
+                    <option value="append">追加到末尾</option>
+                </select>
+            </label>
+            <label class="td-row" for="td_pair_template">
+                <span>对照模板</span>
+                <input id="td_pair_template" class="text_pole" type="text">
+            </label>
+            <div class="td-hint">插入「译文（原文）」时用的格式：{translation} = 译文，{original} = 原文</div>
+            <label class="checkbox_label" for="td_hotkey">
+                <input id="td_hotkey" type="checkbox">
+                <span>启用快捷键（Alt+T 开关面板）</span>
+            </label>
+
+            <div class="td-divider">DeepL</div>
+            <label class="td-row" for="td_deepl_key">
+                <span>API Key</span>
+                <input id="td_deepl_key" class="text_pole" type="password" autocomplete="off">
+            </label>
+            <label class="td-row" for="td_deepl_plan">
+                <span>套餐</span>
+                <select id="td_deepl_plan" class="text_pole">
+                    <option value="free">Free（api-free.deepl.com）</option>
+                    <option value="pro">Pro（api.deepl.com）</option>
+                </select>
+            </label>
+
+            <div class="td-divider">OpenAI 兼容接口</div>
+            <label class="td-row" for="td_openai_base">
+                <span>接口地址</span>
+                <input id="td_openai_base" class="text_pole" type="text" placeholder="https://api.openai.com/v1">
+            </label>
+            <label class="td-row" for="td_openai_key">
+                <span>API Key</span>
+                <input id="td_openai_key" class="text_pole" type="password" autocomplete="off">
+            </label>
+            <label class="td-row" for="td_openai_model">
+                <span>模型</span>
+                <input id="td_openai_model" class="text_pole" type="text" placeholder="gpt-4o-mini">
+            </label>
+
+            <div class="td-row-actions">
+                <button id="td_reset" class="menu_button" type="button">恢复默认设置</button>
+            </div>
+        </div>
+    </div>
+</div>`;
+}
+
+function bindSetting(id, key, type) {
+    const node = qs(id);
+    if (!node) {
+        return;
+    }
+    const settings = getSettings();
+    if (type === 'bool') {
+        node.checked = Boolean(settings[key]);
+    } else {
+        node.value = settings[key] ?? '';
+    }
+    const eventName = (type === 'bool' || node.tagName === 'SELECT') ? 'change' : 'input';
+    node.addEventListener(eventName, () => {
+        const current = getSettings();
+        current[key] = type === 'bool' ? node.checked : node.value;
+        saveSettings();
+        onSettingChanged(key);
+    });
+}
+
+function onSettingChanged(key) {
+    if (key === 'targetLang') {
+        syncLangSelect();
+    }
+    if (key === 'engine') {
+        syncEngineUI();
+    }
+    if (key === 'styleHint' || key === 'useContext') {
+        syncStyleControls();
+    }
+}
+
+/** 面板里的语气条和设置页里的语气输入框，始终跟同一份 settings 同步 */
+function syncStyleControls() {
+    let settings;
+    try {
+        settings = getSettings();
+    } catch {
+        return;
+    }
+    const llm = settings.engine === 'st' || settings.engine === 'openai';
+    const hint = String(settings.styleHint ?? '').trim();
+    const mark = Boolean(hint) || Boolean(settings.useContext);
+
+    const chip = qs('td_style_chip');
+    if (chip) {
+        chip.classList.toggle('td-hidden', !llm);
+        chip.classList.toggle('td-set', mark && !chip.classList.contains('td-active'));
+        chip.title = hint ? `语气：${hint}` : '语气 / 敬语';
+    }
+    const chipText = qs('td_style_chip_text');
+    if (chipText) {
+        chipText.textContent = hint
+            ? (hint.length > 8 ? `${hint.slice(0, 8)}…` : hint)
+            : '语气';
+    }
+    if (!llm) {
+        qs('td_style_strip')?.classList.add('td-hidden');
+        qs('td_style_chip')?.classList.remove('td-active');
+    }
+
+    const panelInput = qs('td_style_input');
+    if (panelInput && document.activeElement !== panelInput) {
+        panelInput.value = settings.styleHint ?? '';
+    }
+    const panelCheck = qs('td_style_context');
+    if (panelCheck) {
+        panelCheck.checked = Boolean(settings.useContext);
+    }
+    const settingsInput = qs('td_style_hint');
+    if (settingsInput && document.activeElement !== settingsInput) {
+        settingsInput.value = settings.styleHint ?? '';
+    }
+    const settingsCheck = qs('td_use_context');
+    if (settingsCheck) {
+        settingsCheck.checked = Boolean(settings.useContext);
+    }
+}
+
+/** 语气/敬语只对能听懂指令的 LLM 引擎有意义，Google/DeepL 隐藏这一块 */
+function syncEngineUI() {
+    let settings;
+    try {
+        settings = getSettings();
+    } catch {
+        return;
+    }
+    const llm = settings.engine === 'st' || settings.engine === 'openai';
+    const block = qs('td_register_block');
+    if (block) {
+        block.classList.toggle('td-hidden', !llm);
+    }
+    const hint = qs('td_engine_hint');
+    if (hint) {
+        hint.textContent = llm
+            ? ''
+            : 'Google / DeepL 不支持语气和敬语控制，切到「ST 当前模型」或「OpenAI 兼容接口」才能用。';
+        hint.classList.toggle('td-hidden', llm);
+    }
+    syncStyleControls();
+}
+
+function syncSettingsUI() {
+    const settings = getSettings();
+    const values = {
+        td_engine: settings.engine,
+        td_source_lang: settings.sourceLang,
+        td_target_lang: settings.targetLang,
+        td_style_hint: settings.styleHint,
+        td_use_context: settings.useContext,
+        td_insert_mode: settings.insertMode,
+        td_pair_template: settings.pairTemplate,
+        td_hotkey: settings.hotkey,
+        td_deepl_key: settings.deeplKey,
+        td_deepl_plan: settings.deeplPlan,
+        td_openai_base: settings.openaiBaseUrl,
+        td_openai_key: settings.openaiKey,
+        td_openai_model: settings.openaiModel,
+    };
+    for (const [id, value] of Object.entries(values)) {
+        const node = qs(id);
+        if (!node) {
+            continue;
+        }
+        if (node.type === 'checkbox') {
+            node.checked = Boolean(value);
+        } else {
+            node.value = value ?? '';
+        }
+    }
+    syncEngineUI();
+}
+
+function mountSettings() {
+    if (qs('td_settings_root')) {
+        return;
+    }
+    const host = qs('extensions_settings2') ?? qs('extensions_settings');
+    if (!host) {
+        console.warn(TAG, '没找到扩展设置容器，设置面板先不挂载');
+        return;
+    }
+    const root = document.createElement('div');
+    root.id = 'td_settings_root';
+    root.innerHTML = settingsHtml();
+    host.appendChild(root);
+
+    bindSetting('td_engine', 'engine', 'text');
+    bindSetting('td_source_lang', 'sourceLang', 'text');
+    bindSetting('td_target_lang', 'targetLang', 'text');
+    bindSetting('td_style_hint', 'styleHint', 'text');
+    bindSetting('td_use_context', 'useContext', 'bool');
+    bindSetting('td_insert_mode', 'insertMode', 'text');
+    bindSetting('td_pair_template', 'pairTemplate', 'text');
+    bindSetting('td_hotkey', 'hotkey', 'bool');
+    bindSetting('td_deepl_key', 'deeplKey', 'text');
+    bindSetting('td_deepl_plan', 'deeplPlan', 'text');
+    bindSetting('td_openai_base', 'openaiBaseUrl', 'text');
+    bindSetting('td_openai_key', 'openaiKey', 'text');
+    bindSetting('td_openai_model', 'openaiModel', 'text');
+    syncEngineUI();
+
+    qs('td_master')?.addEventListener('click', () => {
+        const settings = getSettings();
+        settings.enabled = !settings.enabled;
+        saveSettings();
+        syncLaunchers();
+    });
+
+    qs('td_ball_toggle')?.addEventListener('click', () => {
+        const settings = getSettings();
+        settings.ballEnabled = !settings.ballEnabled;
+        saveSettings();
+        if (settings.ballEnabled) {
+            ensureBall();
+            restoreBallPosition();
+        }
+        syncLaunchers();
+        positionPanel();
+    });
+
+    qs('td_bar_toggle')?.addEventListener('click', () => {
+        const settings = getSettings();
+        settings.showInputButton = !settings.showInputButton;
+        saveSettings();
+        ensureInputButton();
+        syncLaunchers();
+        positionPanel();
+    });
+
+    qs('td_update')?.addEventListener('click', () => {
+        void onUpdateLinkClick();
+    });
+
+    qs('td_reset')?.addEventListener('click', () => {
+        const ctx = getContext();
+        if (!ctx?.extensionSettings) {
+            return;
+        }
+        ctx.extensionSettings[MODULE_NAME] = structuredClone(DEFAULT_SETTINGS);
+        saveSettings();
+        syncSettingsUI();
+        syncLangSelect();
+        ensureBall();
+        restoreBallPosition();
+        syncLaunchers();
+        setStatus('已恢复默认设置');
+        toastSuccess('已恢复默认设置');
+    });
+}
+
+/* ============================================================
+ * 检查更新 / 一键更新
+ * ============================================================ */
+
+const updateState = { latest: '', needsReload: false };
+
+function extensionFolderName() {
+    return String(REPO_URL || '').split('/').filter(Boolean).pop() || '';
+}
+
+function renderUpdateLink() {
+    const link = qs('td_update');
+    if (!link) {
+        return;
+    }
+    if (updateState.needsReload) {
+        link.textContent = '刷新页面';
+    } else if (updateState.latest) {
+        link.textContent = `更新到 v${updateState.latest}`;
+    } else {
+        link.textContent = '检查更新';
+    }
+}
+
+async function onUpdateLinkClick() {
+    if (updateState.needsReload) {
+        location.reload();
+        return;
+    }
+    if (updateState.latest) {
+        await applyUpdate();
+        return;
+    }
+    await checkForUpdates();
+}
+
+async function checkForUpdates() {
+    const match = String(REPO_URL || '').match(/github\.com[/:]([^/]+)\/([^/#?]+)/i);
+    if (!match) {
+        const message = '这个构建没配置更新地址（改 index.js 顶部的 REPO_URL）';
+        setStatus(message, true);
+        toastError(message);
+        return;
+    }
+    const [, owner, name] = match;
+    setStatus('检查更新中…');
+    try {
+        const response = await fetchWithTimeout(
+            `https://api.github.com/repos/${owner}/${name}/releases/latest`,
+            { headers: { 'Accept': 'application/vnd.github+json' } },
+            15000,
+        );
+        if (response.status === 404) {
+            throw new Error('仓库还没建好，或者还没发 Release（打个 tag）');
+        }
+        if (!response.ok) {
+            throw new Error(`GitHub 返回 ${response.status}`);
+        }
+        const data = await response.json();
+        const latest = String(data?.tag_name ?? '').replace(/^v/i, '');
+        if (!latest) {
+            throw new Error('Release 里没有 tag');
+        }
+        if (latest === VERSION) {
+            updateState.latest = '';
+            setStatus(`已是最新 v${VERSION}`);
+            toastSuccess(`已是最新版本 v${VERSION}`);
+        } else {
+            updateState.latest = latest;
+            setStatus(`有新版本 v${latest}（当前 v${VERSION}）`);
+            toastSuccess(`发现新版本 v${latest}，点右边的「更新到 v${latest}」`);
+        }
+        renderUpdateLink();
+    } catch (error) {
+        const message = String(error?.message ?? error);
+        setStatus(message, true);
+        toastError(message);
+    }
+}
+
+/**
+ * 调 ST 自己的 /api/extensions/update（内部就是 git pull），
+ * 省得用户再去扩展管理点一次 Update。
+ */
+async function applyUpdate() {
+    const name = extensionFolderName();
+    if (!name) {
+        toastError('没有仓库地址，没法自动更新');
+        return;
+    }
+    const ctx = getContext();
+    const headers = { 'Content-Type': 'application/json', ...(ctx?.getRequestHeaders?.() ?? {}) };
+    setStatus('正在更新…');
+    try {
+        // 先试「只给当前用户装」，不行再试「全局装」
+        for (const global of [false, true]) {
+            const response = await fetchWithTimeout('/api/extensions/update', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ extensionName: name, global }),
+            }, 120000);
+            if (response.ok) {
+                const data = await response.json().catch(() => ({}));
+                updateState.latest = '';
+                updateState.needsReload = true;
+                renderUpdateLink();
+                setStatus('已更新，点「刷新页面」生效');
+                toastSuccess(`更新完成${data?.shortCommitHash ? `（${data.shortCommitHash}）` : ''}，刷新页面生效`);
+                return;
+            }
+            if (response.status === 403) {
+                throw new Error('没有更新全局扩展的权限（要管理员）');
+            }
+            if (response.status !== 404) {
+                const detail = await response.text().catch(() => '');
+                throw new Error(`更新失败 ${response.status}${detail ? `：${detail.slice(0, 120)}` : ''}`);
+            }
+        }
+        throw new Error('没找到 git 装的目录：手动拷的只能覆盖文件，或者删掉后用 GitHub URL 重装一次');
+    } catch (error) {
+        const message = String(error?.message ?? error);
+        setStatus(message, true);
+        toastError(message);
+    }
+}
+
+/* ============================================================
+ * 斜杠命令
+ * ============================================================ */
+
+function registerSlashCommands() {
+    const ctx = getContext();
+    const {
+        SlashCommandParser,
+        SlashCommand,
+        SlashCommandArgument,
+        SlashCommandNamedArgument,
+        ARGUMENT_TYPE,
+    } = ctx ?? {};
+
+    if (!SlashCommandParser?.addCommandObject || !SlashCommand?.fromProps) {
+        console.warn(TAG, '当前 ST 不支持 SlashCommandParser，跳过斜杠命令');
+        return;
+    }
+
+    try {
+        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+            name: 'translate-desk',
+            aliases: ['trd', '译栈'],
+            callback: () => {
+                openPanel();
+                return '';
+            },
+            returns: '打开译栈面板',
+            helpString: '打开 <code>译栈</code> 翻译面板：上方写原文，下方出译文，确认后插入聊天输入框。',
+        }));
+
+        const namedArgumentList = [];
+        if (SlashCommandNamedArgument?.fromProps) {
+            namedArgumentList.push(SlashCommandNamedArgument.fromProps({
+                name: 'lang',
+                description: '目标语言代码，例如 en / ja / ko',
+                typeList: [ARGUMENT_TYPE.STRING],
+            }));
+        }
+
+        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+            name: 'tr',
+            callback: async (_named, unnamed) => {
+                const text = String(unnamed ?? '').trim();
+                const langCode = _named?.lang ? String(_named.lang) : undefined;
+                if (!text) {
+                    openPanel();
+                    return '';
+                }
+                const translation = await translateText(text, langCode);
+                openPanel({ src: text, out: translation });
+                setStatus(`${engineLabel()} · ${translation.length} 字`);
+                return translation;
+            },
+            namedArgumentList,
+            unnamedArgumentList: [
+                SlashCommandArgument.fromProps({
+                    description: '要翻译的文本；留空则打开面板',
+                    typeList: [ARGUMENT_TYPE.STRING],
+                    isRequired: false,
+                }),
+            ],
+            returns: '译文',
+            helpString: `
+                <div>把给定文本翻译成目标语言，结果会显示在译栈面板里，并作为命令返回值。</div>
+                <div><strong>示例：</strong>
+                    <ul>
+                        <li><pre><code class="language-stscript">/tr 今天天气不错</code></pre></li>
+                        <li><pre><code class="language-stscript">/tr lang=ja 今天天气不错</code></pre></li>
+                    </ul>
+                </div>`,
+        }));
+    } catch (error) {
+        console.warn(TAG, '注册斜杠命令失败', error);
+    }
+}
+
+/* ============================================================
+ * 全局快捷键
+ * ============================================================ */
+
+function bindGlobalKeys() {
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && isPanelOpen()) {
+            closePanel();
+            return;
+        }
+        let settings;
+        try {
+            settings = getSettings();
+        } catch {
+            return;
+        }
+        const key = String(event.key ?? '').toLowerCase();
+        if (event.altKey && !event.ctrlKey && !event.metaKey && key === 't' && settings.hotkey) {
+            event.preventDefault();
+            togglePanel();
+        }
+    });
+}
+
+/* ============================================================
+ * 启动
+ * ============================================================ */
+
+function init() {
+    if (state.inited) {
+        return;
+    }
+    ensureBall();
+    ensureInputButton();
+    mountSettings();
+    registerSlashCommands();
+    bindGlobalKeys();
+    syncLaunchers();
+    window.addEventListener('resize', () => {
+        restoreBallPosition();
+        positionPanel();
+    });
+    // 手机弹出键盘时布局视口不一定变，但视觉视口会变，跟着重新贴一次
+    window.visualViewport?.addEventListener('resize', () => positionPanel());
+    window.visualViewport?.addEventListener('scroll', () => positionPanel());
+    state.inited = true;
+    console.log(TAG, `已就绪 v${VERSION}`);
+}
+
+function onAppReady() {
+    try {
+        init();
+    } catch (error) {
+        console.error(TAG, '初始化失败', error);
+    }
+}
+
+function boot() {
+    const ctx = getContext();
+    if (!ctx) {
+        console.warn(TAG, '没拿到 SillyTavern 上下文，稍后重试');
+        setTimeout(boot, 800);
+        return;
+    }
+    const readyEvent = ctx.event_types?.APP_READY ?? 'app_ready';
+    if (ctx.eventSource?.on) {
+        ctx.eventSource.on(readyEvent, onAppReady);
+    } else {
+        onAppReady();
+    }
+}
+
+boot();

@@ -1,0 +1,14 @@
+# 开发/测试产物，别传上去
+node_modules/
+tests/node_modules/
+tests/pnpm-lock.yaml
+.pnpm-store/
+
+# 本地预览产物
+tests/preview*.png
+*.zip
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+desktop.ini
