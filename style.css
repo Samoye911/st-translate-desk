@@ -5,10 +5,9 @@
  *   不再写死黑底白字。
  * ============================================================ */
 
-/* 供面板 / 悬浮球 / 输入条按钮共用的一套派生色 */
+/* 供面板 / 悬浮球共用的一套派生色 */
 .td-panel,
-.td-ball,
-#td_open.td-open-btn {
+.td-ball {
     --td-ink: var(--SmartThemeBodyColor, #e9e9ee);
     --td-accent: var(--SmartThemeQuoteColor, #8ab4f8);
     --td-line: var(--SmartThemeBorderColor, color-mix(in srgb, var(--td-ink) 18%, transparent));
@@ -65,38 +64,6 @@
     background: #1b1b20;
 }
 
-/* ---------- 输入条旁的开关按钮 ---------- */
-
-#td_open.td-open-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    align-self: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    cursor: pointer;
-    opacity: 0.6;
-    color: var(--td-ink);
-    font-size: 0.95em;
-    transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
-}
-
-#td_open.td-open-btn:hover {
-    opacity: 1;
-    background: var(--td-tint-strong);
-}
-
-#td_open.td-open-btn.td-active {
-    opacity: 1;
-    color: var(--td-accent);
-    background: var(--td-accent-tint);
-}
-
-#td_open.td-open-btn.td-hidden {
-    display: none;
-}
-
 /* ---------- 悬浮球 ---------- */
 
 .td-ball {
@@ -131,6 +98,12 @@
     cursor: grabbing;
     transform: scale(0.96);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+/* 点下去立刻有反馈：能直观看出“这一下有没有被收到” */
+.td-ball:active {
+    transform: scale(0.88);
+    border-color: var(--td-accent);
 }
 
 .td-ball.td-active {
@@ -654,6 +627,32 @@
 .td-settings .td-link:hover {
     text-decoration-style: solid;
     opacity: 1;
+}
+
+/* 「检查更新」右边的红点：只在有新版本时出现 */
+.td-settings .td-update-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.td-settings .td-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #e5484d;
+    box-shadow: 0 0 0 2px color-mix(in srgb, #e5484d 22%, transparent);
+    animation: td-dot-pulse 2.2s ease-in-out infinite;
+}
+
+.td-settings .td-dot.td-hidden {
+    display: none;
+}
+
+@keyframes td-dot-pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(0.82); opacity: 0.72; }
 }
 
 .td-settings .td-row {

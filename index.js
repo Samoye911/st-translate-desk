@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.19.4';
+const VERSION = '0.20.0';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -60,7 +60,6 @@ const LLM_PROMPT = [
 const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     ballEnabled: true,
-    showInputButton: false,
     ballPos: null,                     // { x, y } 归一化坐标（0~1），换窗口大小也不跑偏
     panelTheme: 'light',               // light | dark，面板固定配色，手动切
     engine: 'st',
@@ -72,6 +71,8 @@ const DEFAULT_SETTINGS = Object.freeze({
     insertMode: 'cursor',              // cursor | replace | append
     pairTemplate: DEFAULT_PAIR_TEMPLATE,
     hotkey: true,
+    updateAvailable: false,
+    updateCheckAt: 0,
     deeplKey: '',
     deeplPlan: 'free',
     openaiBaseUrl: 'https://api.openai.com/v1',
@@ -943,7 +944,12 @@ function openPanel(preset = {}) {
     panel.classList.remove('td-hidden');
     applyPanelTheme();
     syncLaunchers();
-    positionPanel();
+    try {
+        positionPanel();
+    } catch (error) {
+        console.warn(TAG, '定位失败，用默认样式', error);
+    }
+    ensurePanelVisible();
 
     // 面板打开时，若源文为空而聊天输入框里有字，把它带过来，方便直接翻译
     const sourceBox = qs('td_src');
@@ -966,8 +972,44 @@ function openPanel(preset = {}) {
     }
 }
 
-function closePanel() {
+/**
+ * 打开面板后兜底自检：如果面板没落在可见区里（宽高为 0、跑到屏幕外），
+ * 就强制放到安全位置。任何定位逻辑出岔子时，用户至少还能看到面板。
+ */
+function ensurePanelVisible() {
     const panel = qs('td_panel');
+    if (!panel) {
+        return;
+    }
+    const visual = window.visualViewport;
+    const viewWidth = Math.round(visual?.width ?? window.innerWidth ?? 390);
+    const viewHeight = Math.round(visual?.height ?? window.innerHeight ?? 800);
+    const viewTop = Math.round(visual?.offsetTop ?? 0);
+    const rect = panel.getBoundingClientRect();
+    const degenerate = rect.width < 80 || rect.height < 80;
+    const offScreen = rect.bottom < viewTop + 40
+        || rect.top > viewTop + viewHeight - 40
+        || rect.right < 20
+        || rect.left > viewWidth - 20;
+    if (!degenerate && !offScreen) {
+        return;
+    }
+    if (!degenerate) {
+        console.warn(TAG, '面板不在可见区，回退到安全位置', {
+            top: Math.round(rect.top), left: Math.round(rect.left),
+            w: Math.round(rect.width), h: Math.round(rect.height),
+        });
+    }
+    const margin = BALL_MARGIN;
+    const width = Math.max(240, Math.min(viewWidth, 560) - margin * 2);
+    panel.style.width = `${width}px`;
+    panel.style.left = `${Math.max(margin, Math.round((window.innerWidth - width) / 2))}px`;
+    panel.style.top = `${viewTop + margin}px`;
+    panel.style.bottom = 'auto';
+    panel.style.maxHeight = `${Math.max(160, viewHeight - margin * 2)}px`;
+}
+
+function closePanel() {    const panel = qs('td_panel');
     if (!panel) {
         return;
     }
@@ -1033,7 +1075,7 @@ async function runTranslate() {
 }
 
 /* ============================================================
- * 启动器：悬浮球 + 输入条按钮
+ * 启动器：悬浮球
  * ============================================================ */
 
 const BALL_SIZE = 46;
@@ -1048,21 +1090,15 @@ function launcherState() {
     return {
         enabled,
         ballOn: enabled && (settings ? settings.ballEnabled !== false : true),
-        barOn: enabled && Boolean(settings?.showInputButton),
     };
 }
 
 function syncLaunchers() {
-    const { enabled, ballOn, barOn } = launcherState();
+    const { enabled, ballOn } = launcherState();
     const ball = qs('td_ball');
     if (ball) {
         ball.classList.toggle('td-hidden', !ballOn);
         ball.classList.toggle('td-active', isPanelOpen());
-    }
-    const barButton = qs('td_open');
-    if (barButton) {
-        barButton.classList.toggle('td-hidden', !barOn);
-        barButton.classList.toggle('td-active', isPanelOpen());
     }
     if (!enabled) {
         // 不能直接调 closePanel()：它会回头再调 syncLaunchers，互相递归到爆栈
@@ -1072,7 +1108,7 @@ function syncLaunchers() {
 }
 
 function syncSettingsControls() {
-    const { enabled, ballOn, barOn } = launcherState();
+    const { enabled, ballOn } = launcherState();
     const master = qs('td_master');
     if (master) {
         master.textContent = enabled ? '停用译栈' : '启用译栈';
@@ -1080,10 +1116,6 @@ function syncSettingsControls() {
     const ballToggle = qs('td_ball_toggle');
     if (ballToggle) {
         ballToggle.textContent = ballOn ? '关闭悬浮球' : '打开悬浮球';
-    }
-    const barToggle = qs('td_bar_toggle');
-    if (barToggle) {
-        barToggle.textContent = barOn ? '关闭输入条按钮' : '打开输入条按钮';
     }
     const version = qs('td_version');
     if (version) {
@@ -1218,31 +1250,6 @@ function ensureBall() {
     window.addEventListener('pointercancel', onBallPointerUp);
 }
 
-/* ---------- 输入条按钮 ---------- */
-
-function ensureInputButton() {
-    if (qs('td_open')) {
-        return;
-    }
-    const host = qs('leftSendForm') ?? qs('rightSendForm') ?? qs('send_form');
-    if (!host) {
-        console.warn(TAG, '没找到输入条容器，按钮先不挂载');
-        return;
-    }
-    const button = document.createElement('div');
-    button.id = 'td_open';
-    button.className = 'td-open-btn';
-    button.title = '译栈 · Alt+T';
-    button.innerHTML = '<i class="fa-solid fa-language"></i>';
-    button.addEventListener('click', () => togglePanel());
-
-    if (host.id === 'send_form') {
-        host.insertBefore(button, qs('send_but') ?? null);
-    } else {
-        host.prepend(button);
-    }
-}
-
 /* ============================================================
  * 设置面板
  * ============================================================ */
@@ -1267,11 +1274,13 @@ function settingsHtml() {
             </div>
             <div class="td-ctl-row">
                 <button id="td_ball_toggle" class="menu_button" type="button">关闭悬浮球</button>
-                <button id="td_bar_toggle" class="menu_button" type="button">打开输入条按钮</button>
             </div>
             <div class="td-version-row">
                 <span id="td_version">当前版本</span>
-                <span id="td_update" class="td-link" role="button" tabindex="0">检查更新</span>
+                <span class="td-update-wrap">
+                    <span id="td_update" class="td-link" role="button" tabindex="0">检查更新</span>
+                    <span id="td_update_dot" class="td-dot td-hidden" title="有新版本可更新"></span>
+                </span>
             </div>
             <div class="td-hint td-hint-tight">更新地址内置在扩展里，不需要你填；提示词也是内置的。</div>
             <div class="td-divider">翻译</div>
@@ -1554,15 +1563,6 @@ function mountSettings() {
         positionPanel();
     });
 
-    qs('td_bar_toggle')?.addEventListener('click', () => {
-        const settings = getSettings();
-        settings.showInputButton = !settings.showInputButton;
-        saveSettings();
-        ensureInputButton();
-        syncLaunchers();
-        positionPanel();
-    });
-
     qs('td_update')?.addEventListener('click', () => {
         void onUpdateLinkClick();
     });
@@ -1594,8 +1594,29 @@ function extensionFolderName() {
     return String(REPO_URL || '').split('/').filter(Boolean).pop() || '';
 }
 
+/** 记录「有新版本」并持久化，让红点跨刷新还在 */
+function setUpdateAvailable(available) {
+    updateState.available = Boolean(available);
+    try {
+        const settings = getSettings();
+        settings.updateAvailable = Boolean(available);
+        saveSettings();
+    } catch { /* 上下文还没就绪 */ }
+    renderUpdateLink();
+}
+
 function renderUpdateLink() {
     const link = qs('td_update');
+    const dot = qs('td_update_dot');
+    if (dot) {
+        let hasNew = Boolean(updateState.latest);
+        if (!hasNew) {
+            try {
+                hasNew = Boolean(getSettings()?.updateAvailable);
+            } catch { /* 上下文还没就绪 */ }
+        }
+        dot.classList.toggle('td-hidden', !hasNew);
+    }
     if (!link) {
         return;
     }
@@ -1607,6 +1628,44 @@ function renderUpdateLink() {
         link.textContent = `更新到 v${updateState.latest}`;
     } else {
         link.textContent = '检查更新';
+    }
+}
+
+/**
+ * 后台静默检查（6 小时一次）：只为了点亮红点，不打扰用户。
+ * 走 ST 服务端比对，浏览器连不上 GitHub 也有效。
+ */
+async function backgroundUpdateCheck() {
+    try {
+        const settings = getSettings();
+        if (settings.enabled === false) {
+            return;
+        }
+        const now = Date.now();
+        const last = Number(settings.updateCheckAt ?? 0);
+        if (last && now - last < 6 * 60 * 60 * 1000) {
+            renderUpdateLink();
+            return;
+        }
+        const server = await checkVersionViaServer();
+        if (!server || !server.currentCommitHash) {
+            return;
+        }
+        settings.updateCheckAt = now;
+        if (server.isUpToDate) {
+            settings.updateAvailable = false;
+            saveSettings();
+            renderUpdateLink();
+            return;
+        }
+        const tag = await fetchLatestTag().catch(() => '');
+        updateState.latest = tag || 'latest';
+        settings.updateAvailable = true;
+        saveSettings();
+        renderUpdateLink();
+        console.log(TAG, '后台检查：发现新版本', tag || '(未知版本号)');
+    } catch (error) {
+        console.warn(TAG, '后台检查更新失败（忽略）', error);
     }
 }
 
@@ -1681,11 +1740,13 @@ async function checkForUpdates() {
             const shortHash = String(server.currentCommitHash).slice(0, 7);
             if (server.isUpToDate) {
                 updateState.latest = '';
+                setUpdateAvailable(false);
                 setStatus(`已是最新（${shortHash}）`);
                 toastSuccess('已是最新');
             } else {
                 const tag = await fetchLatestTag().catch(() => '');
                 updateState.latest = tag || 'latest';
+                setUpdateAvailable(true);
                 setStatus(tag ? `有新版本 v${tag}（当前 v${VERSION}）` : '有新提交可更新');
                 toastSuccess(tag ? `发现新版本 v${tag}` : '有新提交可更新');
             }
@@ -1724,10 +1785,12 @@ async function checkForUpdates() {
         }
         if (latest === VERSION) {
             updateState.latest = '';
+            setUpdateAvailable(false);
             setStatus(`已是最新 v${VERSION}`);
             toastSuccess(`已是最新版本 v${VERSION}`);
         } else {
             updateState.latest = latest;
+            setUpdateAvailable(true);
             setStatus(`有新版本 v${latest}（当前 v${VERSION}）`);
             toastSuccess(`发现新版本 v${latest}，点右边的「更新到 v${latest}」`);
         }
@@ -1764,6 +1827,7 @@ async function applyUpdate() {
                 const data = await response.json().catch(() => ({}));
                 updateState.latest = '';
                 updateState.needsReload = true;
+                setUpdateAvailable(false);
                 renderUpdateLink();
                 setStatus('已更新，点「刷新页面」生效');
                 toastSuccess(`更新完成${data?.shortCommitHash ? `（${data.shortCommitHash}）` : ''}，刷新页面生效`);
@@ -1781,6 +1845,7 @@ async function applyUpdate() {
     } catch (error) {
         // 更新失败就把按钮退回「检查更新」，让用户能重新点一次
         updateState.latest = '';
+        setUpdateAvailable(true);
         renderUpdateLink();
         const message = String(error?.message ?? error);
         setStatus(message, true);
@@ -1898,11 +1963,12 @@ function init() {
         return;
     }
     ensureBall();
-    ensureInputButton();
     mountSettings();
     registerSlashCommands();
     bindGlobalKeys();
     syncLaunchers();
+    // 后台静默查一次更新（6 小时节流），有更新就在设置页挂个红点
+    window.setTimeout(() => { void backgroundUpdateCheck(); }, 6000);
     window.addEventListener('resize', () => {
         restoreBallPosition();
         applyPanelTheme();
