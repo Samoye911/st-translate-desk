@@ -227,9 +227,11 @@
 .td-panel .td-lang {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
-    padding: 2px 4px 2px 9px;
+    height: 26px;
+    box-sizing: border-box;
+    padding: 0 6px 0 9px;
     border-radius: 999px;
     border: 1px solid var(--td-line);
     background: var(--td-tint);
@@ -249,12 +251,13 @@
 .td-panel .td-lang select {
     min-width: 0;
     max-width: 8.5em;
-    padding: 3px 2px;
+    height: 100%;
+    padding: 0 2px;
     border: 0;
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 0.88em;
+    font-size: 0.82em;
     cursor: pointer;
     outline: none;
 }
@@ -292,14 +295,15 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    height: 24px;
+    height: 26px;
+    box-sizing: border-box;
     max-width: 9.5em;
-    padding: 0 8px;
+    padding: 0 9px;
     border-radius: 999px;
     border: 1px solid var(--td-line);
     background: var(--td-tint);
     color: inherit;
-    font-size: 0.8em;
+    font-size: 0.82em;
     cursor: pointer;
     transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }

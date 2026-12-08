@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.17.2';
+const VERSION = '0.19.0';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -39,10 +39,11 @@ const LANGUAGES = [
 ];
 
 const ENGINES = [
-    { id: 'st',     zh: 'ST 当前模型（走你自己的 API，不用额外密钥）' },
-    { id: 'google', zh: 'Google 免费接口（免密钥）' },
-    { id: 'deepl',  zh: 'DeepL（需要 API Key）' },
-    { id: 'openai', zh: 'OpenAI 兼容接口（自定义地址/密钥）' },
+    { id: 'st',            zh: 'ST 当前模型（走你自己的 API，不用额外密钥）' },
+    { id: 'google',        zh: 'Google 免费接口（浏览器直连，墙内可能连不上）' },
+    { id: 'google-server', zh: 'Google（走 ST 服务器，墙内也能用）' },
+    { id: 'deepl',         zh: 'DeepL（需要 API Key）' },
+    { id: 'openai',        zh: 'OpenAI 兼容接口（自定义地址/密钥）' },
 ];
 
 // 内置翻译提示词：不出现在设置界面里，想改就改这里
@@ -372,6 +373,36 @@ async function translateWithGoogle(text, lang, settings) {
     return results.join('\n');
 }
 
+/**
+ * 走 ST 自己的 /api/translate/google——请求由**服务器**发出。
+ * 浏览器在墙内连不上 Google 时，只要服务器在境外/香港就能用。
+ */
+async function translateWithSTServer(text, lang) {
+    const ctx = getContext();
+    const headers = { 'Content-Type': 'application/json', ...(ctx?.getRequestHeaders?.() ?? {}) };
+    const results = [];
+    for (const chunk of chunkText(text, 1500)) {
+        const response = await fetchWithTimeout('/api/translate/google', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ text: chunk, lang: lang.google }),
+        }, 30000);
+        if (response.status === 404) {
+            throw new Error('这版 ST 没有 /api/translate/google 接口，升级 ST 或换引擎');
+        }
+        if (!response.ok) {
+            throw new Error(`ST 服务器翻译失败（${response.status}）`);
+        }
+        const data = await response.json().catch(() => ({}));
+        const translated = data?.translatedText ?? data?.translation ?? '';
+        if (!String(translated).trim()) {
+            throw new Error('ST 服务器返回空译文');
+        }
+        results.push(String(translated).trim());
+    }
+    return results.join('\n');
+}
+
 async function translateWithDeepL(text, lang, settings) {
     if (!lang.deepl) {
         throw new Error(`DeepL 不支持${lang.zh}，换「ST 当前模型」或「Google 免费接口」`);
@@ -469,6 +500,8 @@ async function translateText(text, langCode) {
     switch (settings.engine) {
         case 'google':
             return translateWithGoogle(source, lang, settings);
+        case 'google-server':
+            return translateWithSTServer(source, lang);
         case 'deepl':
             return translateWithDeepL(source, lang, settings);
         case 'openai':
@@ -482,6 +515,7 @@ async function translateText(text, langCode) {
 const ENGINE_SHORT_LABELS = {
     st: 'ST 当前模型',
     google: 'Google',
+    'google-server': 'Google（服务器）',
     deepl: 'DeepL',
     openai: 'OpenAI',
 };
@@ -1507,6 +1541,8 @@ function renderUpdateLink() {
     }
     if (updateState.needsReload) {
         link.textContent = '刷新页面';
+    } else if (updateState.latest === 'latest') {
+        link.textContent = '更新到最新';
     } else if (updateState.latest) {
         link.textContent = `更新到 v${updateState.latest}`;
     } else {
@@ -1526,7 +1562,81 @@ async function onUpdateLinkClick() {
     await checkForUpdates();
 }
 
+/**
+ * 让 ST 服务端去比对（内部 git fetch），不依赖浏览器能否访问 GitHub。
+ * 返回 { isUpToDate, currentCommitHash } 或 null（不是 git 安装）。
+ */
+async function checkVersionViaServer() {
+    const name = extensionFolderName();
+    if (!name) {
+        return null;
+    }
+    const ctx = getContext();
+    const headers = { 'Content-Type': 'application/json', ...(ctx?.getRequestHeaders?.() ?? {}) };
+    for (const global of [false, true]) {
+        const response = await fetchWithTimeout('/api/extensions/version', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ extensionName: name, global }),
+        }, 20000);
+        if (response.ok) {
+            return await response.json();
+        }
+        if (response.status === 403) {
+            throw new Error('没有权限读取全局扩展状态（需要管理员）');
+        }
+        if (response.status !== 404) {
+            throw new Error(`ST 版本接口返回 ${response.status}`);
+        }
+    }
+    return null;
+}
+
+/** 只用来取版本号；拿不到也无所谓（服务端已经告诉我们有没有更新了） */
+async function fetchLatestTag() {
+    const match = String(REPO_URL || '').match(/github\.com[/:]([^/]+)\/([^/#?]+)/i);
+    if (!match) {
+        return '';
+    }
+    const [, owner, name] = match;
+    const response = await fetchWithTimeout(
+        `https://api.github.com/repos/${owner}/${name}/releases/latest`,
+        { headers: { 'Accept': 'application/vnd.github+json' } },
+        8000,
+    );
+    if (!response.ok) {
+        return '';
+    }
+    const data = await response.json();
+    return String(data?.tag_name ?? '').replace(/^v/i, '');
+}
+
 async function checkForUpdates() {
+    setStatus('检查更新中…');
+
+    // 1) 优先让 ST 服务端比对：服务器能连 GitHub 就行，不受浏览器网络限制
+    try {
+        const server = await checkVersionViaServer();
+        if (server && server.currentCommitHash) {
+            const shortHash = String(server.currentCommitHash).slice(0, 7);
+            if (server.isUpToDate) {
+                updateState.latest = '';
+                setStatus(`已是最新（${shortHash}）`);
+                toastSuccess('已是最新');
+            } else {
+                const tag = await fetchLatestTag().catch(() => '');
+                updateState.latest = tag || 'latest';
+                setStatus(tag ? `有新版本 v${tag}（当前 v${VERSION}）` : '有新提交可更新');
+                toastSuccess(tag ? `发现新版本 v${tag}` : '有新提交可更新');
+            }
+            renderUpdateLink();
+            return;
+        }
+    } catch (error) {
+        console.warn(TAG, '服务端版本检查失败，改试 GitHub API', error);
+    }
+
+    // 2) 回退：浏览器直连 GitHub（网络被拦时会失败）
     const match = String(REPO_URL || '').match(/github\.com[/:]([^/]+)\/([^/#?]+)/i);
     if (!match) {
         const message = '这个构建没配置更新地址（改 index.js 顶部的 REPO_URL）';
@@ -1535,7 +1645,6 @@ async function checkForUpdates() {
         return;
     }
     const [, owner, name] = match;
-    setStatus('检查更新中…');
     try {
         const response = await fetchWithTimeout(
             `https://api.github.com/repos/${owner}/${name}/releases/latest`,
@@ -1564,9 +1673,9 @@ async function checkForUpdates() {
         }
         renderUpdateLink();
     } catch (error) {
-        const message = String(error?.message ?? error);
+        const message = `检查更新失败：${error?.message ?? error}`;
         setStatus(message, true);
-        toastError(message);
+        toastError(`${message}。浏览器连不上 GitHub 时属正常，可在服务器上用 git pull 手动更新。`);
     }
 }
 
@@ -1610,6 +1719,9 @@ async function applyUpdate() {
         }
         throw new Error('没找到 git 装的目录：手动拷的只能覆盖文件，或者删掉后用 GitHub URL 重装一次');
     } catch (error) {
+        // 更新失败就把按钮退回「检查更新」，让用户能重新点一次
+        updateState.latest = '';
+        renderUpdateLink();
         const message = String(error?.message ?? error);
         setStatus(message, true);
         toastError(message);
