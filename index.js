@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.12.0';
+const VERSION = '0.17.0';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -61,11 +61,13 @@ const DEFAULT_SETTINGS = Object.freeze({
     ballEnabled: true,
     showInputButton: false,
     ballPos: null,                     // { x, y } 归一化坐标（0~1），换窗口大小也不跑偏
+    panelTheme: 'light',               // light | dark，面板固定配色，手动切
     engine: 'st',
     sourceLang: 'auto',                // auto | yue（粤语原文 → 转写目标语言）
     targetLang: 'en',
     styleHint: '',                     // 留空 = 普通机翻
     useContext: false,                 // 勾上才把最近对话塞进提示词
+    closeAfterInsert: true,            // 插入后收起面板（手机上和键盘抢位置，默认开）
     insertMode: 'cursor',              // cursor | replace | append
     pairTemplate: DEFAULT_PAIR_TEMPLATE,
     hotkey: true,
@@ -95,6 +97,42 @@ function qs(id) {
 
 function findLang(code) {
     return LANGUAGES.find(l => l.code === code) ?? LANGUAGES[0];
+}
+
+/* ---------- 面板主题：固定浅色 / 深色，手动切换 ---------- */
+
+/** 把当前 panelTheme 应用到面板和悬浮球上 */
+function applyPanelTheme() {
+    let theme = 'light';
+    try {
+        theme = getSettings().panelTheme === 'dark' ? 'dark' : 'light';
+    } catch { /* 上下文还没就绪 */ }
+
+    for (const id of ['td_panel', 'td_ball']) {
+        const element = qs(id);
+        if (!element) {
+            continue;
+        }
+        element.classList.toggle('td-theme-light', theme === 'light');
+        element.classList.toggle('td-theme-dark', theme === 'dark');
+    }
+
+    const toggle = qs('td_theme_toggle');
+    if (toggle) {
+        // 浅色时显示月亮（点一下变深色），深色时显示太阳
+        toggle.innerHTML = theme === 'light'
+            ? '<i class="fa-solid fa-moon"></i>'
+            : '<i class="fa-solid fa-sun"></i>';
+        toggle.title = theme === 'light' ? '切换成深色' : '切换成浅色';
+    }
+}
+
+function togglePanelTheme() {
+    const settings = getSettings();
+    settings.panelTheme = settings.panelTheme === 'dark' ? 'light' : 'dark';
+    saveSettings();
+    applyPanelTheme();
+    syncSettingsUI();
 }
 
 /** 取最近几条对话，只给模型判断语气用（提示词里明确要求不要翻译它） */
@@ -441,9 +479,16 @@ async function translateText(text, langCode) {
     }
 }
 
+const ENGINE_SHORT_LABELS = {
+    st: 'ST 当前模型',
+    google: 'Google',
+    deepl: 'DeepL',
+    openai: 'OpenAI',
+};
+
 function engineLabel() {
     const id = getSettings().engine;
-    return ENGINES.find(e => e.id === id)?.zh.split('（')[0] ?? id;
+    return ENGINE_SHORT_LABELS[id] ?? id;
 }
 
 /* ============================================================
@@ -511,6 +556,7 @@ function panelHtml() {
         <div id="td_style_chip" class="td-chip" title="语气 / 敬语" role="button" tabindex="0">
             <i class="fa-solid fa-sliders"></i><span id="td_style_chip_text">语气</span>
         </div>
+        <div id="td_theme_toggle" class="td-icon-btn" title="切换成深色"><i class="fa-solid fa-moon"></i></div>
         <div id="td_close" class="td-icon-btn" title="关闭（Esc）"><i class="fa-solid fa-xmark"></i></div>
     </div>
 </div>
@@ -582,19 +628,28 @@ function positionPanel() {
     if (!panel || panel.classList.contains('td-hidden')) {
         return;
     }
-    const viewportWidth = Math.round(window.visualViewport?.width ?? window.innerWidth ?? 1280);
-    const viewportHeight = Math.round(window.visualViewport?.height ?? window.innerHeight ?? 800);
+
+    // 关键：position: fixed 的坐标是「布局视口」，而 iOS 上弹出键盘 / 收地址栏时，
+    // 视觉视口（visualViewport）比布局视口小。两者要分开用，否则面板会被算到看不见的地方。
+    const visual = window.visualViewport;
+    const layoutWidth = Math.round(window.innerWidth || 1280);
+    const layoutHeight = Math.round(window.innerHeight || 800);
+    const visibleTop = Math.max(0, Math.round(visual?.offsetTop ?? 0));
+    const visibleHeight = Math.max(200, Math.round(visual?.height ?? layoutHeight));
+    const visibleBottom = Math.min(layoutHeight, visibleTop + visibleHeight);
+    const keyboardOpen = layoutHeight - visibleHeight > 140;
+
     const margin = BALL_MARGIN;
     const gap = 12;
 
-    // 宽度跟着聊天输入条走
+    // 宽度跟着聊天输入条走，但不超出可见宽度
     const sendForm = qs('send_form');
     const sendFormRect = sendForm ? sendForm.getBoundingClientRect() : null;
-    let width = Math.min(560, viewportWidth - margin * 2);
+    let width = Math.min(560, layoutWidth - margin * 2);
     if (sendFormRect && sendFormRect.width > 0) {
         width = Math.min(560, Math.max(320, sendFormRect.width - 8));
     }
-    width = Math.max(280, Math.min(width, viewportWidth - margin * 2));
+    width = Math.max(280, Math.min(width, layoutWidth - margin * 2));
     panel.style.width = `${width}px`;
 
     const ball = qs('td_ball');
@@ -602,33 +657,43 @@ function positionPanel() {
     const ballRect = ballVisible ? ball.getBoundingClientRect() : null;
 
     let left;
-    let anchorY;          // 面板贴着这条线
+    let anchorY;          // 面板贴着这条线（布局视口坐标）
     let above;
 
     if (ballRect && ballRect.width > 0) {
         left = ballRect.left + ballRect.width / 2 - width / 2;
-        // 球上方能放下 260px 就放上面，否则放下面
-        above = (ballRect.top - gap - margin) >= 260;
+        const roomAbove = ballRect.top - gap - visibleTop - margin;
+        const roomBelow = visibleBottom - (ballRect.bottom + gap) - margin;
+        // 上方放得下 240px 就放上面；否则比较上下空间
+        above = roomAbove >= 240 || roomAbove >= roomBelow;
         anchorY = above ? ballRect.top - gap : ballRect.bottom + gap;
     } else {
-        const anchorTop = sendFormRect ? sendFormRect.top : viewportHeight - 180;
+        const anchorTop = sendFormRect ? sendFormRect.top : visibleBottom - 180;
         left = (sendFormRect?.left ?? margin) + ((sendFormRect?.width ?? width) - width) / 2;
         above = true;
         anchorY = anchorTop - 10;
     }
 
-    const finalLeft = Math.max(margin, Math.min(left, viewportWidth - width - margin));
-    panel.style.left = `${finalLeft}px`;
+    // 键盘弹起、球被压在键盘后面：直接贴到可见区底部（也就是键盘上沿）
+    if (keyboardOpen && ballRect && ballRect.top > visibleBottom - 40) {
+        above = true;
+        anchorY = visibleBottom - margin;
+    }
+
+    // 锚点必须落在可见区内
+    anchorY = Math.max(visibleTop + margin, Math.min(anchorY, visibleBottom - margin));
+    left = Math.max(margin, Math.min(left, layoutWidth - width - margin));
+    panel.style.left = `${Math.round(left)}px`;
 
     if (above) {
         // 用 bottom 贴住锚点：内容变高时向上长，不会盖住悬浮球 / 输入条
-        panel.style.bottom = `${Math.max(margin, viewportHeight - anchorY)}px`;
+        panel.style.bottom = `${Math.max(6, layoutHeight - anchorY)}px`;
         panel.style.top = 'auto';
-        panel.style.maxHeight = `${Math.max(180, Math.min(viewportHeight * 0.78, anchorY - margin))}px`;
+        panel.style.maxHeight = `${Math.max(160, anchorY - visibleTop - margin)}px`;
     } else {
         panel.style.bottom = 'auto';
-        panel.style.top = `${Math.max(margin, anchorY)}px`;
-        panel.style.maxHeight = `${Math.max(160, Math.min(viewportHeight * 0.78, viewportHeight - anchorY - margin))}px`;
+        panel.style.top = `${Math.max(visibleTop + margin, anchorY)}px`;
+        panel.style.maxHeight = `${Math.max(160, visibleBottom - anchorY - margin)}px`;
     }
 }
 
@@ -672,6 +737,14 @@ function buildPanel() {
     qs('td_src').addEventListener('input', updateCharCount);
     updateCharCount();
 
+    // iOS 键盘弹出/收起有动画，动画结束后再贴一次位置
+    qs('td_src').addEventListener('focus', () => {
+        setTimeout(() => positionPanel(), 350);
+    });
+    qs('td_style_input').addEventListener('focus', () => {
+        setTimeout(() => positionPanel(), 350);
+    });
+
     // 面板里的语气设置：和设置页共用同一份 setting
     qs('td_style_chip').addEventListener('click', () => {
         const strip = qs('td_style_strip');
@@ -698,6 +771,11 @@ function buildPanel() {
         syncStyleControls();
     });
 
+    qs('td_theme_toggle').addEventListener('click', () => {
+        togglePanelTheme();
+        positionPanel();
+    });
+
     qs('td_insert_only').addEventListener('click', () => {
         const translation = qs('td_out').value.trim();
         if (!translation) {
@@ -705,8 +783,11 @@ function buildPanel() {
             return;
         }
         if (insertIntoChatBox(translation)) {
-            setStatus('已插入译文');
+            setStatus('已插入');
             toastSuccess('已插入输入框');
+            if (getSettings().closeAfterInsert) {
+                closePanel();
+            }
         }
     });
 
@@ -718,8 +799,11 @@ function buildPanel() {
             return;
         }
         if (insertIntoChatBox(renderPair(translation, original))) {
-            setStatus('已插入（译文 + 原文）');
+            setStatus('已插入双语');
             toastSuccess('已插入“译文”（原文）');
+            if (getSettings().closeAfterInsert) {
+                closePanel();
+            }
         }
     });
 
@@ -763,6 +847,7 @@ function openPanel(preset = {}) {
         qs('td_out').value = preset.out;
     }
     panel.classList.remove('td-hidden');
+    applyPanelTheme();
     syncLaunchers();
     positionPanel();
 
@@ -776,7 +861,15 @@ function openPanel(preset = {}) {
         }
     }
     updateCharCount();
-    setTimeout(() => sourceBox.focus(), 40);
+
+    // 手机上不要自动聚焦：一聚焦就弹键盘，面板会被顶跑。
+    // 只在有精确指针（鼠标/触控板）的设备上自动聚焦。
+    const finePointer = window.matchMedia?.('(pointer: fine)')?.matches ?? true;
+    if (finePointer) {
+        setTimeout(() => sourceBox.focus(), 40);
+    } else {
+        setTimeout(() => positionPanel(), 60);
+    }
 }
 
 function closePanel() {
@@ -791,9 +884,14 @@ function closePanel() {
 function togglePanel() {
     if (isPanelOpen()) {
         closePanel();
-    } else {
-        openPanel();
+        return;
     }
+    // 打开前先收掉焦点，避免键盘已经弹着、面板一开就被压在键盘下面
+    const active = document.activeElement;
+    if (active && typeof active.blur === 'function' && active !== document.body) {
+        active.blur();
+    }
+    openPanel();
 }
 
 async function runTranslate() {
@@ -816,7 +914,6 @@ async function runTranslate() {
         runButton.textContent = '翻译中…';
     }
     setStatus('翻译中…');
-    const started = performance.now();
 
     try {
         const translation = await translateText(source, getSettings().targetLang);
@@ -824,8 +921,7 @@ async function runTranslate() {
         if (out) {
             out.value = translation;
         }
-        const elapsed = Math.round(performance.now() - started);
-        setStatus(`${engineLabel()} · ${elapsed}ms · ${translation.length} 字`);
+        setStatus(engineLabel());
     } catch (error) {
         console.error(TAG, error);
         setStatus(String(error?.message ?? error), true);
@@ -1022,6 +1118,7 @@ function ensureBall() {
     ball.addEventListener('pointerdown', onBallPointerDown);
     document.body.appendChild(ball);
     restoreBallPosition();
+    applyPanelTheme();
     window.addEventListener('pointermove', onBallPointerMove);
     window.addEventListener('pointerup', onBallPointerUp);
     window.addEventListener('pointercancel', onBallPointerUp);
@@ -1100,6 +1197,13 @@ function settingsHtml() {
                 <span>默认目标语言</span>
                 <select id="td_target_lang" class="text_pole">${langOptions}</select>
             </label>
+            <label class="td-row" for="td_panel_theme">
+                <span>面板主题</span>
+                <select id="td_panel_theme" class="text_pole">
+                    <option value="light">浅色（白底黑字）</option>
+                    <option value="dark">深色（黑底白字）</option>
+                </select>
+            </label>
             <div id="td_register_block">
                 <label class="td-row" for="td_style_hint">
                     <span>语气 / 敬语</span>
@@ -1118,6 +1222,10 @@ function settingsHtml() {
                     <option value="replace">替换整段</option>
                     <option value="append">追加到末尾</option>
                 </select>
+            </label>
+            <label class="checkbox_label" for="td_close_after_insert">
+                <input id="td_close_after_insert" type="checkbox">
+                <span>插入后自动收起面板（手机上和键盘抢位置，推荐开）</span>
             </label>
             <label class="td-row" for="td_pair_template">
                 <span>对照模板</span>
@@ -1193,6 +1301,9 @@ function onSettingChanged(key) {
     }
     if (key === 'styleHint' || key === 'useContext') {
         syncStyleControls();
+    }
+    if (key === 'panelTheme') {
+        applyPanelTheme();
     }
 }
 
@@ -1272,9 +1383,11 @@ function syncSettingsUI() {
         td_engine: settings.engine,
         td_source_lang: settings.sourceLang,
         td_target_lang: settings.targetLang,
+        td_panel_theme: settings.panelTheme,
         td_style_hint: settings.styleHint,
         td_use_context: settings.useContext,
         td_insert_mode: settings.insertMode,
+        td_close_after_insert: settings.closeAfterInsert,
         td_pair_template: settings.pairTemplate,
         td_hotkey: settings.hotkey,
         td_deepl_key: settings.deeplKey,
@@ -1314,9 +1427,11 @@ function mountSettings() {
     bindSetting('td_engine', 'engine', 'text');
     bindSetting('td_source_lang', 'sourceLang', 'text');
     bindSetting('td_target_lang', 'targetLang', 'text');
+    bindSetting('td_panel_theme', 'panelTheme', 'text');
     bindSetting('td_style_hint', 'styleHint', 'text');
     bindSetting('td_use_context', 'useContext', 'bool');
     bindSetting('td_insert_mode', 'insertMode', 'text');
+    bindSetting('td_close_after_insert', 'closeAfterInsert', 'bool');
     bindSetting('td_pair_template', 'pairTemplate', 'text');
     bindSetting('td_hotkey', 'hotkey', 'bool');
     bindSetting('td_deepl_key', 'deeplKey', 'text');
@@ -1552,7 +1667,7 @@ function registerSlashCommands() {
                 }
                 const translation = await translateText(text, langCode);
                 openPanel({ src: text, out: translation });
-                setStatus(`${engineLabel()} · ${translation.length} 字`);
+                setStatus(engineLabel());
                 return translation;
             },
             namedArgumentList,
@@ -1618,6 +1733,7 @@ function init() {
     syncLaunchers();
     window.addEventListener('resize', () => {
         restoreBallPosition();
+        applyPanelTheme();
         positionPanel();
     });
     // 手机弹出键盘时布局视口不一定变，但视觉视口会变，跟着重新贴一次
