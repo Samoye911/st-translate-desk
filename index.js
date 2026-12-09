@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.20.0';
+const VERSION = '0.20.1';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -719,21 +719,18 @@ function positionPanel() {
     const margin = BALL_MARGIN;
     const gap = 12;
 
-    // 手机上不跟悬浮球定位：贴在**聊天输入条上方**。
-    // 这样球拖到哪都不影响；键盘弹起把输入条顶上来时，面板会自动变矮，不会挡住输入框。
+    // 手机上不做任何“计算”：直接钉在可见区顶部，底部给输入条留出空间。
+    // 之前按输入条上沿算 bottom，在某些 iOS 设备上会把面板算到屏幕外（表现为闪一下就没了）。
     const narrow = window.matchMedia?.('(max-width: 600px)')?.matches ?? layoutWidth <= 600;
     if (narrow) {
-        const sendForm = qs('send_form');
-        const sendRect = sendForm ? sendForm.getBoundingClientRect() : null;
-        const panelWidth = Math.max(240, Math.min(layoutWidth, Math.round(visual?.width ?? layoutWidth)) - margin * 2);
-        const rawAnchor = sendRect && sendRect.width > 0 ? sendRect.top - 10 : visibleTop + margin;
-        const anchorY = Math.max(visibleTop + margin, Math.min(rawAnchor, visibleBottom - margin));
-
-        panel.style.width = `${panelWidth}px`;
-        panel.style.left = `${Math.max(margin, (layoutWidth - panelWidth) / 2)}px`;
-        panel.style.top = 'auto';
-        panel.style.bottom = `${Math.max(6, layoutHeight - anchorY)}px`;
-        panel.style.maxHeight = `${Math.max(160, anchorY - visibleTop - margin)}px`;
+        const width = Math.max(240, Math.min(layoutWidth, Math.round(visual?.width ?? layoutWidth)) - margin * 2);
+        const reserved = 120;                     // 底部留给聊天输入条
+        const maxHeight = Math.max(200, visibleHeight - reserved);
+        panel.style.width = `${width}px`;
+        panel.style.left = `${Math.max(margin, Math.round((layoutWidth - width) / 2))}px`;
+        panel.style.top = `${visibleTop + margin}px`;
+        panel.style.bottom = 'auto';
+        panel.style.maxHeight = `${maxHeight}px`;
         return;
     }
 
@@ -950,6 +947,20 @@ function openPanel(preset = {}) {
         console.warn(TAG, '定位失败，用默认样式', error);
     }
     ensurePanelVisible();
+
+    // 再等一帧重新定位：同步测量时面板可能还没完成布局，量到 0 就会把位置算崩
+    const settle = () => {
+        if (!isPanelOpen()) {
+            return;
+        }
+        positionPanel();
+        ensurePanelVisible();
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(settle);
+    } else {
+        setTimeout(settle, 16);
+    }
 
     // 面板打开时，若源文为空而聊天输入框里有字，把它带过来，方便直接翻译
     const sourceBox = qs('td_src');
@@ -1276,11 +1287,11 @@ function settingsHtml() {
                 <button id="td_ball_toggle" class="menu_button" type="button">关闭悬浮球</button>
             </div>
             <div class="td-version-row">
-                <span id="td_version">当前版本</span>
-                <span class="td-update-wrap">
-                    <span id="td_update" class="td-link" role="button" tabindex="0">检查更新</span>
-                    <span id="td_update_dot" class="td-dot td-hidden" title="有新版本可更新"></span>
+                <span class="td-version-left">
+                    <span id="td_version">当前版本</span>
+                    <span id="td_update_badge" class="td-new-badge td-hidden">有新版可更新</span>
                 </span>
+                <span id="td_update" class="td-link" role="button" tabindex="0">检查更新</span>
             </div>
             <div class="td-hint td-hint-tight">更新地址内置在扩展里，不需要你填；提示词也是内置的。</div>
             <div class="td-divider">翻译</div>
@@ -1607,15 +1618,20 @@ function setUpdateAvailable(available) {
 
 function renderUpdateLink() {
     const link = qs('td_update');
-    const dot = qs('td_update_dot');
-    if (dot) {
+    const badge = qs('td_update_badge');
+    if (badge) {
         let hasNew = Boolean(updateState.latest);
         if (!hasNew) {
             try {
                 hasNew = Boolean(getSettings()?.updateAvailable);
             } catch { /* 上下文还没就绪 */ }
         }
-        dot.classList.toggle('td-hidden', !hasNew);
+        badge.classList.toggle('td-hidden', !hasNew);
+        if (hasNew) {
+            badge.textContent = updateState.latest && updateState.latest !== 'latest'
+                ? `有新版 v${updateState.latest}`
+                : '有新版可更新';
+        }
     }
     if (!link) {
         return;
@@ -1975,8 +1991,15 @@ function init() {
         positionPanel();
     });
     // 手机弹出键盘时布局视口不一定变，但视觉视口会变，跟着重新贴一次
-    window.visualViewport?.addEventListener('resize', () => positionPanel());
-    window.visualViewport?.addEventListener('scroll', () => positionPanel());
+    const scheduleReposition = () => {
+        if (typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(() => positionPanel());
+        } else {
+            positionPanel();
+        }
+    };
+    window.visualViewport?.addEventListener('resize', scheduleReposition);
+    window.visualViewport?.addEventListener('scroll', scheduleReposition);
     state.inited = true;
     console.log(TAG, `已就绪 v${VERSION}`);
 }
