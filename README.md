@@ -1,6 +1,6 @@
 # 译栈 Translate Desk
 
-给 SillyTavern 用的翻译工作台：**写中文 → 看译文 → 一键插进聊天输入框**。
+给 SillyTavern 用的翻译工作台：**写原文 → 看译文 → 一键插进聊天输入框**。
 纯前端扩展，支持 5 种翻译引擎、17 种目标语言（含粤语）、日语 / 韩语敬语等级，面板自带黑白两套配色。
 
 ![面板](preview.png)
@@ -33,4 +33,4 @@ https://github.com/Samoye911/st-translate-desk
 
 引擎怎么选、敬语 / 粤语用法、斜杠命令、常见问题、开发与发布流程：**[USAGE.md](USAGE.md)**
 
-许可：[MIT](LICENSE) · 当前版本 v0.21.4
+许可：[MIT](LICENSE) · 当前版本 v0.21.5

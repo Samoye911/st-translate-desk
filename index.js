@@ -1,7 +1,7 @@
 /* ============================================================
  * 译栈 Translate Desk
  * 一个给 SillyTavern 用的翻译工作台：
- *   上方写中文 → 下方实时预览译文 → 确认后一键插进 ST 的聊天输入框
+ *   上方写原文 → 下方实时预览译文 → 确认后一键插进 ST 的聊天输入框
  *   可选插入「仅译文」或「“译文”（原文）」
  *
  * 引擎：ST 当前模型 / Google 免费接口 / DeepL / OpenAI 兼容接口
@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.21.4';
+const VERSION = '0.21.5';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -652,7 +652,7 @@ function panelHtml() {
             <span>原文</span>
             <span class="td-count" id="td_count">0 字</span>
         </div>
-        <textarea id="td_src" class="td-textarea" placeholder="在这里写中文…"></textarea>
+        <textarea id="td_src" class="td-textarea" placeholder="在这里写要翻译的内容…"></textarea>
     </div>
     <div class="td-tools-row">
         <button id="td_run" class="td-btn td-btn-primary" type="button">
