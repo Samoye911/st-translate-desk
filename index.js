@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.20.1';
+const VERSION = '0.21.3';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -69,9 +69,10 @@ const DEFAULT_SETTINGS = Object.freeze({
     useContext: false,                 // 勾上才把最近对话塞进提示词
     closeAfterInsert: true,            // 插入后收起面板（手机上和键盘抢位置，默认开）
     insertMode: 'cursor',              // cursor | replace | append
-    pairTemplate: DEFAULT_PAIR_TEMPLATE,
+    pairTemplate: '',                  // 留空就用 DEFAULT_PAIR_TEMPLATE（设置页显示灰色占位）
     hotkey: true,
     updateAvailable: false,
+    updateVersion: '',
     updateCheckAt: 0,
     deeplKey: '',
     deeplPlan: 'free',
@@ -672,7 +673,7 @@ function panelHtml() {
     <button id="td_insert_only" class="td-btn td-btn-primary" type="button">
         <i class="fa-solid fa-arrow-right-to-bracket"></i><span>插入译文</span>
     </button>
-    <button id="td_insert_pair" class="td-btn" type="button">插入 “译文”（原文）</button>
+    <button id="td_insert_pair" class="td-btn" type="button">插入双语对照</button>
     <button id="td_copy" class="td-icon-btn td-copy" type="button" title="复制译文"><i class="fa-regular fa-copy"></i></button>
 </div>`;
 }
@@ -892,7 +893,7 @@ function buildPanel() {
         }
         if (insertIntoChatBox(renderPair(translation, original))) {
             setStatus('已插入双语');
-            toastSuccess('已插入“译文”（原文）');
+            toastSuccess('已插入双语对照');
             if (getSettings().closeAfterInsert) {
                 closePanel();
             }
@@ -1289,11 +1290,10 @@ function settingsHtml() {
             <div class="td-version-row">
                 <span class="td-version-left">
                     <span id="td_version">当前版本</span>
-                    <span id="td_update_badge" class="td-new-badge td-hidden">有新版可更新</span>
+                    <span id="td_update_badge" class="td-new-badge td-hidden">有新版本可更新</span>
                 </span>
                 <span id="td_update" class="td-link" role="button" tabindex="0">检查更新</span>
             </div>
-            <div class="td-hint td-hint-tight">更新地址内置在扩展里，不需要你填；提示词也是内置的。</div>
             <div class="td-divider">翻译</div>
             <label class="td-row" for="td_engine">
                 <span>翻译引擎</span>
@@ -1343,9 +1343,10 @@ function settingsHtml() {
             </label>
             <label class="td-row" for="td_pair_template">
                 <span>对照模板</span>
-                <input id="td_pair_template" class="text_pole" type="text">
+                <input id="td_pair_template" class="text_pole" type="text"
+                    placeholder="默认“{translation}”（{original}）">
             </label>
-            <div class="td-hint">插入「译文（原文）」时用的格式：{translation} = 译文，{original} = 原文</div>
+            <div class="td-hint">{translation}=译文占位符，{original}=原文占位符，两边可以换成任意符号，但需要保留占位符</div>
             <label class="checkbox_label" for="td_hotkey">
                 <input id="td_hotkey" type="checkbox">
                 <span>启用快捷键（Alt+T 开关面板）</span>
@@ -1373,10 +1374,17 @@ function settingsHtml() {
                 <span>API Key</span>
                 <input id="td_openai_key" class="text_pole" type="password" autocomplete="off">
             </label>
-            <label class="td-row" for="td_openai_model">
+            <div class="td-row">
                 <span>模型</span>
-                <input id="td_openai_model" class="text_pole" type="text" placeholder="gpt-4o-mini">
-            </label>
+                <div class="td-inline">
+                    <select id="td_openai_model_select" class="text_pole"></select>
+                    <button id="td_model_refresh" class="menu_button" type="button"
+                        title="从上面的接口地址拉取模型列表">拉取</button>
+                </div>
+            </div>
+            <input id="td_openai_model" class="text_pole td-hidden" type="text"
+                placeholder="手动填写模型名，例如 gpt-4o-mini">
+            <div class="td-hint td-hint-tight" id="td_model_hint">填好接口地址和 Key 后会自动拉取模型列表。</div>
 
             <div class="td-row-actions">
                 <button id="td_reset" class="menu_button" type="button">恢复默认设置</button>
@@ -1488,6 +1496,11 @@ function syncEngineUI() {
             : 'Google / DeepL 不支持语气和敬语控制，切到「ST 当前模型」或「OpenAI 兼容接口」才能用。';
         hint.classList.toggle('td-hidden', llm);
     }
+    // 切到 OpenAI 兼容引擎时，顺便把模型列表拉一次
+    if (settings.engine === 'openai' && !modelListState.items.length && !modelListState.loading
+        && String(settings.openaiBaseUrl || '').trim()) {
+        window.setTimeout(() => { void loadOpenAIModels({ silent: true }); }, 300);
+    }
     syncStyleControls();
 }
 
@@ -1521,7 +1534,130 @@ function syncSettingsUI() {
             node.value = value ?? '';
         }
     }
+    syncModelControls();
     syncEngineUI();
+}
+
+/* ---------- OpenAI 兼容接口的模型列表 ---------- */
+
+const modelListState = { items: [], loading: false };
+
+function syncModelControls() {
+    const select = qs('td_openai_model_select');
+    const input = qs('td_openai_model');
+    if (!select || !input) {
+        return;
+    }
+    let current = '';
+    try {
+        current = String(getSettings()?.openaiModel || '').trim();
+    } catch { /* 上下文还没就绪 */ }
+    const items = modelListState.items;
+    const known = Boolean(current) && items.includes(current);
+
+    select.innerHTML = '';
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = items.length ? '（选择模型）' : '（未拉取模型列表）';
+    select.appendChild(blank);
+    for (const id of items) {
+        const option = document.createElement('option');
+        option.value = id;
+        option.textContent = id;
+        if (id === current) {
+            option.selected = true;
+        }
+        select.appendChild(option);
+    }
+    const custom = document.createElement('option');
+    custom.value = '__custom__';
+    custom.textContent = '自定义…';
+    custom.selected = !known;
+    select.appendChild(custom);
+
+    input.classList.toggle('td-hidden', known);
+    if (!known) {
+        input.value = current;
+    }
+}
+
+async function loadOpenAIModels({ silent = false } = {}) {
+    if (modelListState.loading) {
+        return;
+    }
+    let settings;
+    try {
+        settings = getSettings();
+    } catch {
+        return;
+    }
+    const base = String(settings.openaiBaseUrl || '').trim().replace(/\/+$/, '');
+    const hint = qs('td_model_hint');
+    if (!base) {
+        if (hint) {
+            hint.textContent = '先填接口地址，再点「拉取」。';
+        }
+        if (!silent) {
+            toastError('先填接口地址');
+        }
+        return;
+    }
+    modelListState.loading = true;
+    const button = qs('td_model_refresh');
+    if (button) {
+        button.disabled = true;
+    }
+    if (hint) {
+        hint.textContent = '正在拉取模型列表…';
+    }
+    try {
+        const key = String(settings.openaiKey || '').trim();
+        const headers = key ? { Authorization: `Bearer ${key}` } : {};
+        const response = await fetchWithTimeout(`${base}/models`, { headers }, 15000);
+        if (!response.ok) {
+            throw new Error(`接口返回 ${response.status}`);
+        }
+        const data = await response.json().catch(() => null);
+        const raw = Array.isArray(data?.data)
+            ? data.data
+            : Array.isArray(data?.models)
+                ? data.models
+                : Array.isArray(data)
+                    ? data
+                    : [];
+        const items = [...new Set(
+            raw
+                .map(item => (typeof item === 'string' ? item : item?.id))
+                .filter(id => typeof id === 'string' && id.trim())
+                .map(id => id.trim()),
+        )].sort((a, b) => a.localeCompare(b));
+        if (!items.length) {
+            throw new Error('返回里没有模型');
+        }
+        modelListState.items = items;
+        syncModelControls();
+        if (hint) {
+            hint.textContent = `已拉取 ${items.length} 个模型，直接选即可；也可以选「自定义…」自己填。`;
+        }
+        if (!silent) {
+            toastSuccess(`已拉取 ${items.length} 个模型`);
+        }
+    } catch (error) {
+        modelListState.items = [];
+        syncModelControls();
+        const message = `拉取失败（${error?.message ?? error}），可以手动填模型名`;
+        if (hint) {
+            hint.textContent = `${message}；部分中转站不允许浏览器直连，这种情况只能手填。`;
+        }
+        if (!silent) {
+            toastError(message);
+        }
+    } finally {
+        modelListState.loading = false;
+        if (button) {
+            button.disabled = false;
+        }
+    }
 }
 
 function mountSettings() {
@@ -1553,6 +1689,35 @@ function mountSettings() {
     bindSetting('td_openai_base', 'openaiBaseUrl', 'text');
     bindSetting('td_openai_key', 'openaiKey', 'text');
     bindSetting('td_openai_model', 'openaiModel', 'text');
+
+    // 模型下拉：选了具体模型就写回设置，选「自定义…」则露出输入框
+    qs('td_openai_model_select')?.addEventListener('change', event => {
+        const value = String(event.target.value || '');
+        const input = qs('td_openai_model');
+        if (value === '__custom__') {
+            input.classList.remove('td-hidden');
+            input.focus();
+            return;
+        }
+        if (!value) {
+            return;
+        }
+        const settings = getSettings();
+        settings.openaiModel = value;
+        saveSettings();
+        input.classList.add('td-hidden');
+    });
+    qs('td_model_refresh')?.addEventListener('click', () => { void loadOpenAIModels(); });
+    qs('td_openai_base')?.addEventListener('change', () => {
+        window.setTimeout(() => { void loadOpenAIModels({ silent: true }); }, 600);
+    });
+    qs('td_openai_key')?.addEventListener('change', () => {
+        window.setTimeout(() => { void loadOpenAIModels({ silent: true }); }, 600);
+    });
+    syncModelControls();
+    if (getSettings()?.engine === 'openai' && String(getSettings()?.openaiBaseUrl || '').trim()) {
+        window.setTimeout(() => { void loadOpenAIModels({ silent: true }); }, 500);
+    }
     syncEngineUI();
 
     qs('td_master')?.addEventListener('click', () => {
@@ -1611,6 +1776,8 @@ function setUpdateAvailable(available) {
     try {
         const settings = getSettings();
         settings.updateAvailable = Boolean(available);
+        // 记下是在哪个版本上发现更新的：升级后旧的提醒自动作废
+        settings.updateVersion = available ? VERSION : '';
         saveSettings();
     } catch { /* 上下文还没就绪 */ }
     renderUpdateLink();
@@ -1623,14 +1790,16 @@ function renderUpdateLink() {
         let hasNew = Boolean(updateState.latest);
         if (!hasNew) {
             try {
-                hasNew = Boolean(getSettings()?.updateAvailable);
+                const settings = getSettings();
+                // 只在同一个版本上才认这条提醒，避免升级后还挂着旧提示
+                hasNew = Boolean(settings?.updateAvailable) && settings?.updateVersion === VERSION;
             } catch { /* 上下文还没就绪 */ }
         }
         badge.classList.toggle('td-hidden', !hasNew);
         if (hasNew) {
             badge.textContent = updateState.latest && updateState.latest !== 'latest'
-                ? `有新版 v${updateState.latest}`
-                : '有新版可更新';
+                ? `最新版本 v${updateState.latest}`
+                : '有新版本可更新';
         }
     }
     if (!link) {
@@ -1675,8 +1844,16 @@ async function backgroundUpdateCheck() {
             return;
         }
         const tag = await fetchLatestTag().catch(() => '');
+        if (tag && tag === VERSION) {
+            // 手动覆盖文件部署时，.git 会停在旧提交，但代码其实已经是最新
+            settings.updateAvailable = false;
+            saveSettings();
+            renderUpdateLink();
+            return;
+        }
         updateState.latest = tag || 'latest';
         settings.updateAvailable = true;
+        settings.updateVersion = VERSION;
         saveSettings();
         renderUpdateLink();
         console.log(TAG, '后台检查：发现新版本', tag || '(未知版本号)');
@@ -1761,10 +1938,17 @@ async function checkForUpdates() {
                 toastSuccess('已是最新');
             } else {
                 const tag = await fetchLatestTag().catch(() => '');
-                updateState.latest = tag || 'latest';
-                setUpdateAvailable(true);
-                setStatus(tag ? `有新版本 v${tag}（当前 v${VERSION}）` : '有新提交可更新');
-                toastSuccess(tag ? `发现新版本 v${tag}` : '有新提交可更新');
+                if (tag && tag === VERSION) {
+                    updateState.latest = '';
+                    setUpdateAvailable(false);
+                    setStatus(`已是最新 v${VERSION}`);
+                    toastSuccess(`已是最新版本 v${VERSION}`);
+                } else {
+                    updateState.latest = tag || 'latest';
+                    setUpdateAvailable(true);
+                    setStatus(tag ? `有新版本 v${tag}（当前 v${VERSION}）` : '有新提交可更新');
+                    toastSuccess(tag ? `发现新版本 v${tag}` : '有新提交可更新');
+                }
             }
             renderUpdateLink();
             return;

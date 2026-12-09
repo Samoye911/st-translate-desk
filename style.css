@@ -681,6 +681,31 @@
     min-width: 0;
 }
 
+/* 「模型」这一行：下拉 + 拉取按钮 */
+.td-settings .td-inline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.td-settings .td-row > .td-inline {
+    flex: 1 1 auto;
+}
+
+.td-settings .td-inline select {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+}
+
+.td-settings .td-inline .menu_button {
+    flex: 0 0 auto;
+    margin: 0;
+    white-space: nowrap;
+}
+
 .td-settings .td-divider {
     margin: 14px 0 6px;
     padding-top: 8px;
