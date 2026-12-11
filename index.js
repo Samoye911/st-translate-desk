@@ -10,7 +10,7 @@
 
 const MODULE_NAME = 'translate_desk';
 const TAG = '[译栈]';
-const VERSION = '0.21.5';
+const VERSION = '0.22.0';
 // 发版前把这一行改成你自己的仓库地址；manifest.json 的 homePage 要和它一致（自测会校验）
 const REPO_URL = 'https://github.com/Samoye911/st-translate-desk';
 const DEFAULT_PAIR_TEMPLATE = '“{translation}”（{original}）';
@@ -68,6 +68,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     styleHint: '',                     // 留空 = 普通机翻
     useContext: false,                 // 勾上才把最近对话塞进提示词
     closeAfterInsert: true,            // 插入后收起面板（手机上和键盘抢位置，默认开）
+    importDraft: false,                // 打开面板时带入聊天输入框里的草稿（默认关）
     insertMode: 'cursor',              // cursor | replace | append
     pairTemplate: '',                  // 留空就用 DEFAULT_PAIR_TEMPLATE（设置页显示灰色占位）
     hotkey: true,
@@ -963,9 +964,9 @@ function openPanel(preset = {}) {
         setTimeout(settle, 16);
     }
 
-    // 面板打开时，若源文为空而聊天输入框里有字，把它带过来，方便直接翻译
+    // 可选：面板打开时若原文为空，把聊天输入框里的草稿带过来（默认关，免得平白多出字）
     const sourceBox = qs('td_src');
-    if (!sourceBox.value.trim()) {
+    if (!sourceBox.value.trim() && getSettings().importDraft) {
         const chatBox = qs('send_textarea');
         const draft = (chatBox?.value ?? '').trim();
         if (draft) {
@@ -1341,6 +1342,10 @@ function settingsHtml() {
                 <input id="td_close_after_insert" type="checkbox">
                 <span>插入后自动收起面板（手机上和键盘抢位置，推荐开）</span>
             </label>
+            <label class="checkbox_label" for="td_import_draft">
+                <input id="td_import_draft" type="checkbox">
+                <span>打开面板时带入聊天输入框里的草稿（默认关）</span>
+            </label>
             <label class="td-row" for="td_pair_template">
                 <span>对照模板</span>
                 <input id="td_pair_template" class="text_pole" type="text"
@@ -1515,6 +1520,7 @@ function syncSettingsUI() {
         td_use_context: settings.useContext,
         td_insert_mode: settings.insertMode,
         td_close_after_insert: settings.closeAfterInsert,
+        td_import_draft: settings.importDraft,
         td_pair_template: settings.pairTemplate,
         td_hotkey: settings.hotkey,
         td_deepl_key: settings.deeplKey,
@@ -1682,6 +1688,7 @@ function mountSettings() {
     bindSetting('td_use_context', 'useContext', 'bool');
     bindSetting('td_insert_mode', 'insertMode', 'text');
     bindSetting('td_close_after_insert', 'closeAfterInsert', 'bool');
+    bindSetting('td_import_draft', 'importDraft', 'bool');
     bindSetting('td_pair_template', 'pairTemplate', 'text');
     bindSetting('td_hotkey', 'hotkey', 'bool');
     bindSetting('td_deepl_key', 'deeplKey', 'text');
